@@ -1,0 +1,825 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "App_getHello",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Приветствие сервиса.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "string", "example": "Hello World!" }
+              }
+            }
+          }
+        },
+        "summary": "Получить приветствие сервиса",
+        "tags": ["Система"]
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "operationId": "Health_getReadiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "API и база данных готовы принимать запросы.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "type": "string", "example": "ok" }
+                  },
+                  "required": ["status"]
+                }
+              }
+            }
+          }
+        },
+        "summary": "Проверить готовность API и базы данных",
+        "tags": ["Система"]
+      }
+    },
+    "/auth/sign-in": {
+      "post": {
+        "description": "Учётная запись без подтверждённого TOTP получает сессию только с access-токеном, доступную исключительно для настройки MFA. Полностью аутентифицированная сессия получает cookie с access- и refresh-токенами.",
+        "operationId": "Authentication_signIn",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SignInDto" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Вход выполнен; cookie аутентификации установлены в соответствии с состоянием MFA.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthenticationResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Тело запроса содержит недопустимые данные."
+          },
+          "401": {
+            "description": "Учётные данные или обязательный второй фактор недействительны."
+          },
+          "409": {
+            "description": "Сначала необходимо заменить действующий временный пароль."
+          },
+          "429": { "description": "Превышен лимит попыток входа." },
+          "503": {
+            "description": "Хранилище данных аутентификации недоступно."
+          }
+        },
+        "summary": "Войти по email и паролю с TOTP, если он настроен",
+        "tags": ["Аутентификация"]
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "operationId": "Authentication_refresh",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Токены обновлены; установлены новые cookie аутентификации.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthenticationResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с refresh-токеном отсутствует, недействителен, истёк или отозван."
+          },
+          "429": { "description": "Превышен лимит обновлений токена." },
+          "503": {
+            "description": "Хранилище данных аутентификации недоступно."
+          }
+        },
+        "security": [{ "refreshCookie": [] }],
+        "summary": "Обновить refresh-токен и выдать новые cookie",
+        "tags": ["Аутентификация"]
+      }
+    },
+    "/auth/sign-out": {
+      "post": {
+        "description": "Файл cookie с refresh-токеном необязателен. Операция остаётся идемпотентной, если файл cookie отсутствует, недействителен или уже отозван.",
+        "operationId": "Authentication_signOut",
+        "parameters": [],
+        "responses": { "204": { "description": "Локальные cookie удалены." } },
+        "summary": "Выйти из системы в текущем браузере",
+        "tags": ["Аутентификация"]
+      }
+    },
+    "/auth/sign-out-all": {
+      "post": {
+        "operationId": "Authentication_signOutAll",
+        "parameters": [],
+        "responses": {
+          "204": { "description": "Все сессии входа аннулированы." },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Выйти из системы на всех устройствах текущего пользователя",
+        "tags": ["Аутентификация"]
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "operationId": "Authentication_current",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Данные текущего аутентифицированного пользователя.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthenticationResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Получить данные текущего аутентифицированного пользователя",
+        "tags": ["Аутентификация"]
+      }
+    },
+    "/auth/password/complete": {
+      "post": {
+        "operationId": "Password_complete",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CompletePasswordDto" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Пароль заменён." },
+          "400": {
+            "description": "Тело запроса содержит недопустимые данные."
+          },
+          "401": {
+            "description": "Временный пароль недействителен или истёк."
+          },
+          "409": { "description": "Новый пароль совпадает с текущим." },
+          "429": { "description": "Превышен лимит попыток." }
+        },
+        "summary": "Заменить временный пароль, выданный администратором",
+        "tags": ["Пароли"]
+      }
+    },
+    "/auth/password/change": {
+      "post": {
+        "operationId": "Password_change",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChangePasswordDto" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Пароль изменён, все сессии аннулированы." },
+          "400": {
+            "description": "Тело запроса содержит недопустимые данные."
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном или текущий пароль недействителен."
+          },
+          "409": { "description": "Новый пароль совпадает с текущим." }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Изменить пароль текущего пользователя",
+        "tags": ["Пароли"]
+      }
+    },
+    "/auth/mfa/enroll": {
+      "post": {
+        "operationId": "Mfa_enroll",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Секрет и URI для настройки приложения-аутентификатора созданы.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaEnrollmentResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Начать настройку приложения-аутентификатора",
+        "tags": ["MFA"]
+      }
+    },
+    "/auth/mfa/confirm": {
+      "post": {
+        "description": "Успешное подтверждение аннулирует все существующие сессии.",
+        "operationId": "Mfa_confirm",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TotpCodeDto" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "MFA включена." },
+          "400": {
+            "description": "Тело запроса содержит недопустимые данные."
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном или код TOTP недействителен."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Подтвердить настройку приложения-аутентификатора",
+        "tags": ["MFA"]
+      }
+    },
+    "/sessions": {
+      "get": {
+        "operationId": "Sessions_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Активные сессии текущего пользователя.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SessionResponseDto" }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Получить список сессий текущего пользователя",
+        "tags": ["Сессии"]
+      }
+    },
+    "/sessions/{sessionUuid}/activity": {
+      "get": {
+        "operationId": "Sessions_activity",
+        "parameters": [
+          {
+            "name": "sessionUuid",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "cursor",
+            "required": false,
+            "in": "query",
+            "description": "Непрозрачный курсор, возвращённый на предыдущей странице.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "example": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Страница сохранённой активности сессии.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionActivityPageResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          },
+          "404": {
+            "description": "Сессия с таким идентификатором не принадлежит текущему пользователю или не существует."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Получить сохранённую активность выбранной сессии",
+        "tags": ["Сессии"]
+      }
+    },
+    "/sessions/{sessionUuid}": {
+      "delete": {
+        "operationId": "Sessions_revoke",
+        "parameters": [
+          {
+            "name": "sessionUuid",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Сессия отозвана." },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          },
+          "404": {
+            "description": "Активная сессия с таким идентификатором не принадлежит текущему пользователю или не существует."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Отозвать сессию текущего пользователя",
+        "tags": ["Сессии"]
+      }
+    },
+    "/users": {
+      "post": {
+        "description": "Требуется роль администратора.",
+        "operationId": "Users_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateUserDto" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Пользователь создан; временный пароль возвращён администратору один раз.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProvisioningResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Тело запроса содержит недопустимые данные."
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          },
+          "403": {
+            "description": "Текущий пользователь не является администратором."
+          },
+          "409": {
+            "description": "Пользователь с таким адресом email уже существует."
+          }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Создать пользователя с временным паролем",
+        "tags": ["Пользователи"]
+      }
+    },
+    "/users/{userId}/reset-password": {
+      "post": {
+        "description": "Требуется роль администратора; все сессии пользователя будут аннулированы.",
+        "operationId": "Users_resetPassword",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Новый временный пароль создан и возвращён администратору один раз.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          },
+          "403": {
+            "description": "Текущий пользователь не является администратором."
+          },
+          "404": { "description": "Пользователь не существует." }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Выдать пользователю новый временный пароль",
+        "tags": ["Пользователи"]
+      }
+    },
+    "/users/{userId}/reset-mfa": {
+      "post": {
+        "description": "Требуется роль администратора; все сессии пользователя будут аннулированы.",
+        "operationId": "Users_resetMfa",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        ],
+        "responses": {
+          "204": { "description": "MFA сброшена." },
+          "401": {
+            "description": "Файл cookie с access-токеном недействителен."
+          },
+          "403": {
+            "description": "Текущий пользователь не является администратором."
+          },
+          "404": { "description": "Пользователь не существует." }
+        },
+        "security": [{ "accessCookie": [] }],
+        "summary": "Сбросить MFA пользователя",
+        "tags": ["Пользователи"]
+      }
+    }
+  },
+  "info": {
+    "title": "API бэкенда FL Capital",
+    "description": "Внутренний API бэк-офиса. Учётные данные браузера принимаются только в HttpOnly cookie с фиксированными именами и привязкой к хосту; Bearer-токены не поддерживаются.",
+    "version": "1.0.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "accessCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "flcapital_access"
+      },
+      "refreshCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "flcapital_refresh"
+      }
+    },
+    "schemas": {
+      "SignInDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 320,
+            "example": "administrator@example.com"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 4096,
+            "writeOnly": true
+          },
+          "totpCode": {
+            "type": "string",
+            "pattern": "^\\d{6}$",
+            "writeOnly": true
+          }
+        },
+        "required": ["email", "password"]
+      },
+      "AuthRoleResponseDto": {
+        "type": "object",
+        "properties": {
+          "roleId": { "type": "number", "minimum": 1 },
+          "code": { "type": "string", "example": "administrator" },
+          "name": { "type": "string", "example": "Administrator" }
+        },
+        "required": ["roleId", "code", "name"]
+      },
+      "AuthPrincipalResponseDto": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "number", "minimum": 1 },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "example": "administrator@example.com"
+          },
+          "role": { "$ref": "#/components/schemas/AuthRoleResponseDto" },
+          "sessionUuid": { "type": "string", "format": "uuid" },
+          "mfaEnrollmentRequired": {
+            "type": "boolean",
+            "description": "Показывает, ограничена ли текущая сессия обязательной настройкой TOTP."
+          }
+        },
+        "required": [
+          "userId",
+          "email",
+          "role",
+          "sessionUuid",
+          "mfaEnrollmentRequired"
+        ]
+      },
+      "AuthenticationResponseDto": {
+        "type": "object",
+        "properties": {
+          "user": { "$ref": "#/components/schemas/AuthPrincipalResponseDto" }
+        },
+        "required": ["user"]
+      },
+      "CompletePasswordDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 320,
+            "example": "new.user@example.com"
+          },
+          "temporaryPassword": {
+            "type": "string",
+            "maxLength": 4096,
+            "writeOnly": true
+          },
+          "newPassword": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 4096,
+            "writeOnly": true
+          }
+        },
+        "required": ["email", "temporaryPassword", "newPassword"]
+      },
+      "ChangePasswordDto": {
+        "type": "object",
+        "properties": {
+          "currentPassword": {
+            "type": "string",
+            "maxLength": 4096,
+            "writeOnly": true
+          },
+          "newPassword": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 4096,
+            "writeOnly": true
+          }
+        },
+        "required": ["currentPassword", "newPassword"]
+      },
+      "MfaEnrollmentResponseDto": {
+        "type": "object",
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "Секрет TOTP в формате Base32 отображается один раз и используется аутентифицированным пользователем для настройки приложения-аутентификатора.",
+            "readOnly": true
+          },
+          "uri": {
+            "type": "string",
+            "description": "Совместимый с приложениями-аутентификаторами URI otpauth для создания QR-кода.",
+            "format": "uri",
+            "readOnly": true
+          }
+        },
+        "required": ["secret", "uri"]
+      },
+      "TotpCodeDto": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string", "pattern": "^\\d{6}$", "writeOnly": true }
+        },
+        "required": ["code"]
+      },
+      "SessionLocationResponseDto": {
+        "type": "object",
+        "properties": {
+          "countryCode": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 2,
+            "maxLength": 2,
+            "example": "DE"
+          },
+          "region": { "type": "string", "nullable": true, "example": "Berlin" },
+          "city": { "type": "string", "nullable": true, "example": "Berlin" }
+        },
+        "required": ["countryCode", "region", "city"]
+      },
+      "SessionSignInSummaryResponseDto": {
+        "type": "object",
+        "properties": {
+          "ipAddress": { "type": "string", "nullable": true },
+          "location": {
+            "$ref": "#/components/schemas/SessionLocationResponseDto"
+          }
+        },
+        "required": ["ipAddress", "location"]
+      },
+      "SessionClientResponseDto": {
+        "type": "object",
+        "properties": {
+          "browser": {
+            "type": "string",
+            "nullable": true,
+            "example": "Chrome 140"
+          },
+          "os": { "type": "string", "nullable": true, "example": "macOS 15" },
+          "deviceType": {
+            "type": "string",
+            "enum": ["desktop", "mobile", "tablet", "unknown"]
+          }
+        },
+        "required": ["browser", "os", "deviceType"]
+      },
+      "SessionResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "current": { "type": "boolean" },
+          "signedInAt": { "type": "string", "format": "date-time" },
+          "lastSeenAt": { "type": "string", "format": "date-time" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "signIn": {
+            "$ref": "#/components/schemas/SessionSignInSummaryResponseDto"
+          },
+          "ipAddress": {
+            "type": "string",
+            "nullable": true,
+            "description": "Нормализованный доверенный адрес клиента."
+          },
+          "lastIpChangedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "location": {
+            "$ref": "#/components/schemas/SessionLocationResponseDto"
+          },
+          "client": { "$ref": "#/components/schemas/SessionClientResponseDto" },
+          "authenticationMethods": {
+            "type": "array",
+            "example": ["pwd", "mfa"],
+            "items": { "type": "string", "enum": ["pwd", "mfa"] }
+          }
+        },
+        "required": [
+          "id",
+          "current",
+          "signedInAt",
+          "lastSeenAt",
+          "expiresAt",
+          "signIn",
+          "ipAddress",
+          "lastIpChangedAt",
+          "location",
+          "client",
+          "authenticationMethods"
+        ]
+      },
+      "SessionActivityResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "number", "minimum": 1 },
+          "occurredAt": { "type": "string", "format": "date-time" },
+          "activityType": {
+            "type": "string",
+            "enum": ["sign_in", "access", "refresh"]
+          },
+          "ipAddress": { "type": "string", "nullable": true },
+          "location": {
+            "$ref": "#/components/schemas/SessionLocationResponseDto"
+          },
+          "client": { "$ref": "#/components/schemas/SessionClientResponseDto" }
+        },
+        "required": [
+          "id",
+          "occurredAt",
+          "activityType",
+          "ipAddress",
+          "location",
+          "client"
+        ]
+      },
+      "SessionActivityPageResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionActivityResponseDto"
+            }
+          },
+          "nextCursor": { "type": "string", "nullable": true }
+        },
+        "required": ["items", "nextCursor"]
+      },
+      "CreateUserDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 320,
+            "example": "new.user@example.com"
+          },
+          "roleCode": {
+            "type": "string",
+            "enum": ["administrator", "user"],
+            "example": "user"
+          }
+        },
+        "required": ["email", "roleCode"]
+      },
+      "ProvisionedUserResponseDto": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "number", "minimum": 1 },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "example": "new.user@example.com"
+          },
+          "role": { "type": "string", "example": "user" },
+          "mustChangePassword": { "type": "boolean", "example": true },
+          "temporaryPasswordExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "userId",
+          "email",
+          "role",
+          "mustChangePassword",
+          "temporaryPasswordExpiresAt"
+        ]
+      },
+      "UserProvisioningResponseDto": {
+        "type": "object",
+        "properties": {
+          "user": { "$ref": "#/components/schemas/ProvisionedUserResponseDto" },
+          "temporaryPassword": {
+            "type": "string",
+            "description": "Случайный временный пароль, который показывается администратору один раз.",
+            "readOnly": true
+          }
+        },
+        "required": ["user", "temporaryPassword"]
+      },
+      "PasswordResetResponseDto": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "number", "minimum": 1 },
+          "temporaryPassword": {
+            "type": "string",
+            "description": "Случайный временный пароль, который показывается администратору один раз.",
+            "readOnly": true
+          },
+          "temporaryPasswordExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "userId",
+          "temporaryPassword",
+          "temporaryPasswordExpiresAt"
+        ]
+      }
+    }
+  }
+}
