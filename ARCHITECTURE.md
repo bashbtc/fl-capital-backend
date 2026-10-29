@@ -94,16 +94,16 @@ flowchart TD
   Sessions --> GeoIP
 ```
 
-| Модуль                         | Ответственность                                                                                  | Основные зависимости                                   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| `AppModule`                    | Composition root HTTP-приложения, глобальная конфигурация, база данных, логирование и throttling | Все корневые модули                                    |
-| `AuthModule`                   | Вход, refresh, выход, пароли, TOTP, cookies и адаптер хранилища authentication framework         | `UsersModule`, `SessionsModule`, PostgreSQL            |
-| `UsersModule`                  | Загрузка пользователя и роли, хеширование паролей                                                | PostgreSQL                                             |
-| `UserAdministrationModule`     | Создание пользователя, сброс временного пароля и MFA                                             | `UsersModule`, `SessionsModule`, `AccessControlModule` |
-| `SessionsModule`               | Проверка и отзыв сессий, refresh-token families, активность, клиентские данные и retention       | `GeoipModule`, PostgreSQL                              |
-| `AccessControlModule`          | RBAC/capability matrix и resource-level policies                                                 | Текущий `AuthPrincipal`                                |
-| `GeoipModule`                  | Изолированный provider приблизительной геолокации IP                                             | Локальная MMDB или unknown-result                      |
-| `AdministratorBootstrapModule` | Отдельный composition root CLI для первого администратора                                        | `UsersModule`, PostgreSQL                              |
+| Модуль                         | Ответственность                                                                                   | Основные зависимости                                   |
+| ------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `AppModule`                    | Composition root HTTP-приложения, глобальная конфигурация, база данных, логирование и throttling  | Все корневые модули                                    |
+| `AuthModule`                   | Вход, refresh, выход, пароли, TOTP, cookies, адаптер authentication framework и retention cleanup | `UsersModule`, `SessionsModule`, PostgreSQL            |
+| `UsersModule`                  | Загрузка пользователя и роли, хеширование паролей                                                 | PostgreSQL                                             |
+| `UserAdministrationModule`     | Создание пользователя, сброс временного пароля и MFA                                              | `UsersModule`, `SessionsModule`, `AccessControlModule` |
+| `SessionsModule`               | Проверка и отзыв сессий, refresh-token families, активность и клиентские данные                   | `GeoipModule`, PostgreSQL                              |
+| `AccessControlModule`          | RBAC/capability matrix и resource-level policies                                                  | Текущий `AuthPrincipal`                                |
+| `GeoipModule`                  | Изолированный provider приблизительной геолокации IP                                              | Локальная MMDB или unknown-result                      |
+| `AdministratorBootstrapModule` | Отдельный composition root CLI для первого администратора                                         | `UsersModule`, PostgreSQL                              |
 
 Конфигурация, OpenAPI и OpenTelemetry являются сквозными техническими
 компонентами, а не бизнес-модулями.
@@ -137,7 +137,7 @@ erDiagram
   USER ||--o{ MFA_AUTHENTICATOR : retains
   USER ||--o{ MFA_FAILURE : records
   REFRESH_TOKEN_FAMILY ||--o{ REFRESH_TOKEN : contains
-  REFRESH_TOKEN_FAMILY ||--|| LOGIN_SESSION : binds
+  REFRESH_TOKEN_FAMILY ||--o| LOGIN_SESSION : binds
   LOGIN_SESSION ||--o{ LOGIN_SESSION_ACTIVITY : records
 
   ROLE {
@@ -271,8 +271,10 @@ JWT содержит только необходимые claims:
 
 Роль в JWT не помещается. При каждом защищённом запросе backend проверяет JWT,
 а затем загружает актуальные учётную запись, роль, login-сессию,
-refresh-token family и `auth_version` из PostgreSQL. Поэтому отзыв сессии,
-блокировка пользователя и изменение роли действуют немедленно.
+refresh-token family и `auth_version` из PostgreSQL. Если роль или статус учётной
+записи изменены в PostgreSQL, новое значение учитывается при следующем
+защищённом запросе. API изменения роли и статуса пользователя в текущей версии
+отсутствует.
 
 ### Вход и MFA
 
@@ -289,8 +291,11 @@ refresh-token family и `auth_version` из PostgreSQL. Поэтому отзы�
 
 Повторное использование уже потраченного refresh token отзывает всё семейство и
 связанную login-сессию. Изменение или административный сброс пароля, изменение
-MFA, отключение пользователя и глобальный выход увеличивают `auth_version`
-и/или отзывают соответствующие сессии в одной транзакции.
+MFA и глобальный выход увеличивают `auth_version` и/или отзывают соответствующие
+сессии. При административном сбросе пароля или MFA изменение учётных данных и
+отзыв сессий выполняются в одной транзакции. Неактивные учётные записи
+отклоняются при входе и проверке сессии; API для изменения статуса пользователя
+в текущей версии отсутствует.
 
 ## Авторизация
 
@@ -357,7 +362,8 @@ PostgreSQL обеспечивает согласованность security-sens
 
 ## Фоновые задачи
 
-`SessionCleanupService` запускает внутри процесса периодическую обработку:
+`SessionCleanupService` и `SessionRetentionRepository` зарегистрированы в
+`AuthModule`. Сервис запускает внутри процесса периодическую обработку:
 
 - soft-delete отозванных или истёкших session aggregates после retention period;
 - soft-delete устаревших записей неудачных MFA-попыток;
