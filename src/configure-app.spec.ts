@@ -20,7 +20,9 @@ describe('configureApp', () => {
       enableCors: vi.fn(),
       enableCsrfProtection: vi.fn(),
       useSecurityHeaders: vi.fn(),
+      use: vi.fn(),
       useGlobalPipes: vi.fn(),
+      useGlobalFilters: vi.fn(),
     };
 
     configureApp(app as never);
@@ -33,7 +35,7 @@ describe('configureApp', () => {
       expect.objectContaining({
         origin: ['http://localhost:5173'],
         credentials: true,
-        allowedHeaders: ['Content-Type'],
+        allowedHeaders: ['Content-Type', 'X-Impersonation-Context'],
       }),
     );
     expect(app.enableCsrfProtection).toHaveBeenCalledWith({
@@ -45,5 +47,6 @@ describe('configureApp', () => {
       },
     });
     expect(app.useGlobalPipes).toHaveBeenCalledOnce();
+    expect(app.useGlobalFilters).toHaveBeenCalledOnce();
   });
 });

@@ -1,10 +1,11 @@
+import { AuthError } from '../auth.errors.js';
 import {
   argon2,
   randomBytes,
   timingSafeEqual,
   type Argon2Parameters,
 } from 'node:crypto';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
 const CURRENT_PARAMETERS = {
   memory: 65_536,
@@ -42,7 +43,7 @@ function normalizedPassword(password: string): Buffer {
   const bytes = Buffer.from(value, 'utf8');
 
   if (bytes.length > MAX_PASSWORD_BYTES) {
-    throw new BadRequestException('Password is too long');
+    throw new AuthError('password_too_long');
   }
 
   return bytes;
@@ -92,9 +93,7 @@ export class PasswordHasherService {
     const normalized = password.normalize('NFKC');
 
     if (normalized.length < MIN_PASSWORD_CHARACTERS) {
-      throw new BadRequestException(
-        `Password must contain at least ${MIN_PASSWORD_CHARACTERS} characters`,
-      );
+      throw new AuthError('password_too_short');
     }
 
     const message = normalizedPassword(normalized);

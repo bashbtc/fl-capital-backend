@@ -1,4 +1,4 @@
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { SessionsController } from './sessions.controller.js';
 
 const PRINCIPAL = {
@@ -20,10 +20,11 @@ describe('SessionsController', () => {
     const controller = new SessionsController(
       sessions as never,
       cookies as never,
+      {} as never,
     );
     const response = {} as Response;
 
-    await expect(controller.list(PRINCIPAL)).resolves.toEqual([
+    await expect(controller.list(PRINCIPAL, {} as Request)).resolves.toEqual([
       { id: PRINCIPAL.sessionUuid },
     ]);
     await controller.revoke(
@@ -42,6 +43,7 @@ describe('SessionsController', () => {
     const controller = new SessionsController(
       sessions as never,
       { clear: vi.fn() } as never,
+      {} as never,
     );
 
     await expect(

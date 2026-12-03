@@ -1,16 +1,14 @@
-import {
-  ConflictException,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
 import { normalizeEmail, UsersService } from './users.service.js';
+import { UserError } from '../users.errors.js';
 import type { RoleCode } from '../../authorization/role-code.js';
 
 const ROLE = { roleId: 1, code: 'user', name: 'User' };
+const PROFILE = { firstName: 'Test', middleName: 'Middle', lastName: 'User' };
 const USER = {
   userId: 5,
   roleId: 1,
   role: ROLE,
+  ...PROFILE,
   email: 'user@example.com',
   passwordHash: 'hash',
   mustChangePassword: false,
@@ -19,316 +17,217 @@ const USER = {
   authVersion: 2,
   lastSignedInAt: null,
 };
-
+const pending = () => ({
+  ...USER,
+  mustChangePassword: true,
+  temporaryPasswordExpiresAt: new Date(Date.now() + 60000),
+});
+function fixture() {
+  const repository = {
+    findForSignIn: vi.fn().mockResolvedValue({ ...USER }),
+    findForPasswordChange: vi.fn().mockResolvedValue({ ...USER }),
+    findRole: vi.fn().mockResolvedValue(ROLE),
+    emailIsReserved: vi.fn().mockResolvedValue(false),
+    createTemporaryUser: vi.fn().mockImplementation(async (input) => ({
+      ...input,
+      userId: 5,
+      mustChangePassword: true,
+    })),
+    completeTemporaryPassword: vi.fn().mockResolvedValue(true),
+    changePassword: vi.fn().mockResolvedValue(true),
+    incrementAuthVersion: vi.fn().mockResolvedValue(4),
+    upgradePasswordHash: vi.fn(),
+  };
+  const passwords = {
+    hash: vi.fn().mockResolvedValue('new-hash'),
+    verify: vi.fn(),
+  };
+  const service = new UsersService(
+    repository as never,
+    passwords as never,
+    { temporaryPasswordSeconds: 86400 } as never,
+  );
+  return { service, repository, passwords };
+}
 describe('UsersService', () => {
-  it('normalizes email addresses consistently', () => {
-    expect(normalizeEmail('  UsEr@Example.COM  ')).toBe('user@example.com');
+  it('normalizes Unicode email and passes it to the sign-in repository', async () => {
+    expect(normalizeEmail('  UsEr@Example.COM  ')).toBe(USER.email);
     expect(normalizeEmail('Ａ@example.com')).toBe('a@example.com');
-  });
-
-  it('loads a sign-in user with its hash and role', async () => {
-    const fixture = createFixture();
-    fixture.query.getOne.mockResolvedValue(USER);
-
+    const f = fixture();
     await expect(
-      fixture.service.findForSignIn(' USER@example.com '),
-    ).resolves.toBe(USER);
-    expect(fixture.query.addSelect).toHaveBeenCalledWith('user.passwordHash');
-    expect(fixture.query.innerJoinAndSelect).toHaveBeenCalledWith(
-      'user.role',
-      'role',
-    );
-    expect(fixture.query.where).toHaveBeenCalledWith('user.email = :email', {
-      email: USER.email,
-    });
+      f.service.findForSignIn(' USER@Example.com '),
+    ).resolves.toMatchObject({ userId: 5 });
+    expect(f.repository.findForSignIn).toHaveBeenCalledWith(USER.email);
   });
-
-  it('provisions a normalized user with a temporary password', async () => {
-    const fixture = createFixture();
-    fixture.roles.findOneBy.mockResolvedValue(ROLE);
-    fixture.users.existsBy.mockResolvedValue(false);
-    fixture.passwords.hash.mockResolvedValue('temporary-hash');
-    fixture.users.create.mockImplementation((value) => value);
-    fixture.users.save.mockImplementation(async (value) => ({
-      ...value,
-      userId: USER.userId,
-    }));
-
-    const result = await fixture.service.provision(
+  it('provisions normalized names and email with a random temporary password', async () => {
+    const f = fixture();
+    const result = await f.service.provision(
       ' USER@Example.com ',
       'user',
+      PROFILE,
     );
-
-    expect(result.user.email).toBe(USER.email);
-    expect(result.temporaryPassword).toMatch(/^[A-Za-z0-9_-]{24}$/);
+    expect(result.temporaryPassword).toMatch(/^[A-Za-z0-9_-]{24}$/u);
+    expect(f.repository.createTemporaryUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: USER.email,
+        ...PROFILE,
+        role: ROLE,
+        temporaryPasswordExpiresAt: expect.any(Date),
+        passwordHash: 'new-hash',
+      }),
+    );
     expect(result.user.role).toBe(ROLE);
-    expect(result.user.mustChangePassword).toBe(true);
-    expect(result.user.temporaryPasswordExpiresAt).toBeInstanceOf(Date);
   });
-
-  it('rejects an unknown role and duplicate email', async () => {
-    const missingRole = createFixture();
-    missingRole.roles.findOneBy.mockResolvedValue(null);
+  it('rejects an unknown role and a reserved email', async () => {
+    const f = fixture();
+    f.repository.findRole.mockResolvedValueOnce(null);
     await expect(
-      missingRole.service.provision(USER.email, 'missing' as RoleCode),
-    ).rejects.toEqual(new NotFoundException('Role not found'));
-
-    const duplicate = createFixture();
-    duplicate.roles.findOneBy.mockResolvedValue(ROLE);
-    duplicate.users.existsBy.mockResolvedValue(true);
+      f.service.provision(USER.email, 'missing' as RoleCode, PROFILE),
+    ).rejects.toEqual(new UserError('user_role_not_found'));
+    f.repository.emailIsReserved.mockResolvedValue(true);
     await expect(
-      duplicate.service.provision(USER.email, 'user'),
-    ).rejects.toEqual(
-      new ConflictException('A user with this email already exists'),
+      f.service.provision(USER.email, 'user', PROFILE),
+    ).rejects.toEqual(new UserError('user_email_reserved'));
+    expect(f.repository.createTemporaryUser).not.toHaveBeenCalled();
+  });
+  it('preserves repository error classification rather than interpreting PostgreSQL', async () => {
+    const f = fixture();
+    const conflict = new UserError('user_email_reserved');
+    f.repository.createTemporaryUser.mockRejectedValueOnce(conflict);
+    await expect(f.service.provision(USER.email, 'user', PROFILE)).rejects.toBe(
+      conflict,
+    );
+    const failure = Object.assign(new Error('database failure'), {
+      code: '23505',
+      constraint: 'unrelated_audit_constraint',
+    });
+    f.repository.createTemporaryUser.mockRejectedValueOnce(failure);
+    await expect(f.service.provision(USER.email, 'user', PROFILE)).rejects.toBe(
+      failure,
     );
   });
-
-  it('maps only PostgreSQL unique violations to a conflict', async () => {
-    const fixture = createFixture();
-    fixture.roles.findOneBy.mockResolvedValue(ROLE);
-    fixture.users.existsBy.mockResolvedValue(false);
-    fixture.passwords.hash.mockResolvedValue('hash');
-    fixture.users.create.mockImplementation((value) => value);
-    fixture.users.save.mockRejectedValue({ code: '23505' });
-    await expect(fixture.service.provision(USER.email, 'user')).rejects.toEqual(
-      new ConflictException('A user with this email already exists'),
-    );
-
-    fixture.users.save.mockRejectedValue(new Error('connection lost'));
-    await expect(fixture.service.provision(USER.email, 'user')).rejects.toThrow(
-      'connection lost',
-    );
-  });
-
-  it('atomically completes an unexpired temporary password', async () => {
-    const fixture = createFixture();
-    const temporaryUser = {
-      ...USER,
-      mustChangePassword: true,
-      temporaryPasswordExpiresAt: new Date(Date.now() + 60_000),
-    };
-    fixture.query.getOne.mockResolvedValue(temporaryUser);
-    fixture.passwords.verify
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
-    fixture.passwords.hash.mockResolvedValue('new-hash');
-    fixture.query.execute.mockResolvedValue({ affected: 1 });
-
-    const result = await fixture.service.completeTemporaryPassword(
+  it('atomically completes a temporary credential and updates the returned user', async () => {
+    const f = fixture();
+    f.repository.findForSignIn.mockResolvedValue(pending() as never);
+    f.passwords.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const result = await f.service.completeTemporaryPassword(
       USER.email,
       'temporary',
       'new-password',
     );
-
-    expect(result.authVersion).toBe(USER.authVersion + 1);
-    expect(result.mustChangePassword).toBe(false);
-    expect(result.temporaryPasswordExpiresAt).toBeNull();
-    expect(fixture.query.set).toHaveBeenCalledWith(
-      expect.objectContaining({ passwordHash: 'new-hash' }),
+    expect(result).toMatchObject({
+      authVersion: 3,
+      mustChangePassword: false,
+      temporaryPasswordExpiresAt: null,
+    });
+    expect(f.repository.completeTemporaryPassword).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 5 }),
+      'new-hash',
     );
   });
-
-  it('rejects the temporary password as the new permanent password', async () => {
-    const fixture = createFixture();
-    fixture.query.getOne.mockResolvedValue({
-      ...USER,
-      mustChangePassword: true,
-      temporaryPasswordExpiresAt: new Date(Date.now() + 60_000),
-    });
-    fixture.passwords.verify
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(true);
-
+  it('rejects reuse of a temporary password as permanent', async () => {
+    const f = fixture();
+    f.repository.findForSignIn.mockResolvedValue(pending() as never);
+    f.passwords.verify.mockResolvedValue(true);
     await expect(
-      fixture.service.completeTemporaryPassword(
-        USER.email,
-        'temporary',
-        'temporary',
-      ),
-    ).rejects.toEqual(new ConflictException('New password must be different'));
-    expect(fixture.passwords.hash).not.toHaveBeenCalled();
-    expect(fixture.query.execute).not.toHaveBeenCalled();
+      f.service.completeTemporaryPassword(USER.email, 'same', 'same'),
+    ).rejects.toEqual(new UserError('password_unchanged'));
+    expect(f.repository.completeTemporaryPassword).not.toHaveBeenCalled();
   });
-
   it.each([
-    ['missing user', null, true],
-    ['wrong password', USER, false],
+    ['missing', null, true],
+    ['wrong', USER, false],
     ['not temporary', USER, true],
     [
       'expired',
-      {
-        ...USER,
-        mustChangePassword: true,
-        temporaryPasswordExpiresAt: new Date(0),
-      },
+      { ...pending(), temporaryPasswordExpiresAt: new Date(0) },
       true,
     ],
     [
-      'disabled',
-      {
-        ...USER,
-        status: 'disabled',
-        mustChangePassword: true,
-        temporaryPasswordExpiresAt: new Date(Date.now() + 60_000),
-      },
+      'missing expiry',
+      { ...pending(), temporaryPasswordExpiresAt: null },
       true,
     ],
+    ['disabled', { ...pending(), status: 'disabled' }, true],
   ])(
-    'rejects a %s temporary-password completion',
-    async (_label, user, valid) => {
-      const fixture = createFixture();
-      fixture.query.getOne.mockResolvedValue(user);
-      fixture.passwords.verify.mockResolvedValue(valid);
-
+    'rejects %s temporary credentials without revealing which check failed',
+    async (_name, user, valid) => {
+      const f = fixture();
+      f.repository.findForSignIn.mockResolvedValue(user);
+      f.passwords.verify.mockResolvedValue(valid);
       await expect(
-        fixture.service.completeTemporaryPassword(
+        f.service.completeTemporaryPassword(
           USER.email,
           'temporary',
           'new-password',
         ),
-      ).rejects.toEqual(
-        new UnauthorizedException('Temporary password is invalid or expired'),
-      );
+      ).rejects.toEqual(new UserError('temporary_password_invalid'));
     },
   );
-
-  it('rejects a temporary-password race loser', async () => {
-    const fixture = createFixture();
-    fixture.query.getOne.mockResolvedValue({
-      ...USER,
-      mustChangePassword: true,
-      temporaryPasswordExpiresAt: new Date(Date.now() + 60_000),
-    });
-    fixture.passwords.verify
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
-    fixture.passwords.hash.mockResolvedValue('new-hash');
-    fixture.query.execute.mockResolvedValue({ affected: 0 });
-
+  it('rejects a concurrent temporary-password race loser', async () => {
+    const f = fixture();
+    f.repository.findForSignIn.mockResolvedValue(pending() as never);
+    f.passwords.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    f.repository.completeTemporaryPassword.mockResolvedValue(false);
     await expect(
-      fixture.service.completeTemporaryPassword(
+      f.service.completeTemporaryPassword(
         USER.email,
         'temporary',
         'new-password',
       ),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({ code: 'temporary_password_invalid' });
   });
-
-  it('changes a valid password and rejects invalid or unchanged passwords', async () => {
-    const fixture = createFixture();
-    fixture.query.getOne.mockResolvedValue({ ...USER });
-    fixture.passwords.verify
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
-    fixture.passwords.hash.mockResolvedValue('new-hash');
-    fixture.users.update.mockResolvedValue({ affected: 1 });
-
-    const changed = await fixture.service.changePassword(
-      USER.userId,
+  it('changes a password using the repository version guard', async () => {
+    const f = fixture();
+    f.passwords.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const result = await f.service.changePassword(
+      5,
       'old-password',
       'new-password',
     );
-    expect(changed.authVersion).toBe(USER.authVersion + 1);
-    expect(changed.passwordHash).toBe('new-hash');
-    expect(fixture.users.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: USER.userId,
-        authVersion: USER.authVersion,
-        deletedAt: expect.anything(),
-      }),
-      { passwordHash: 'new-hash', authVersion: USER.authVersion + 1 },
+    expect(result).toMatchObject({ authVersion: 3, passwordHash: 'new-hash' });
+    expect(f.repository.changePassword).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 5 }),
+      'new-hash',
     );
-
-    fixture.query.getOne.mockResolvedValue(null);
-    fixture.passwords.verify.mockResolvedValue(false);
+  });
+  it.each([null, { ...USER, status: 'disabled' }, USER])(
+    'rejects absent/disabled users and wrong current passwords',
+    async (user) => {
+      const f = fixture();
+      f.repository.findForPasswordChange.mockResolvedValue(user);
+      f.passwords.verify.mockResolvedValue(false);
+      await expect(
+        f.service.changePassword(5, 'wrong', 'new'),
+      ).rejects.toMatchObject({ code: 'current_password_invalid' });
+    },
+  );
+  it('rejects an unchanged password and a concurrent version change', async () => {
+    const f = fixture();
+    f.passwords.verify.mockResolvedValue(true);
     await expect(
-      fixture.service.changePassword(USER.userId, 'wrong', 'new'),
-    ).rejects.toEqual(new UnauthorizedException('Current password is invalid'));
-
-    fixture.query.getOne.mockResolvedValue({ ...USER });
-    fixture.passwords.verify.mockResolvedValue(true);
-    await expect(
-      fixture.service.changePassword(USER.userId, 'old', 'same'),
-    ).rejects.toEqual(new ConflictException('New password must be different'));
-
-    fixture.query.getOne.mockResolvedValue({ ...USER });
-    fixture.passwords.verify
+      f.service.changePassword(5, 'same', 'same'),
+    ).rejects.toMatchObject({ code: 'password_unchanged' });
+    f.passwords.verify
       .mockReset()
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
-    fixture.users.update.mockResolvedValue({ affected: 0 });
+    f.repository.changePassword.mockResolvedValue(false);
     await expect(
-      fixture.service.changePassword(USER.userId, 'old', 'new'),
-    ).rejects.toEqual(new UnauthorizedException('Current password is invalid'));
+      f.service.changePassword(5, 'old', 'new'),
+    ).rejects.toMatchObject({ code: 'current_password_invalid' });
   });
-
-  it('increments auth versions and updates a hash without invalidation', async () => {
-    const fixture = createFixture();
-    fixture.dataSource.query.mockResolvedValue([[{ auth_version: 4 }], 1]);
-
-    await expect(
-      fixture.service.incrementAuthVersion(USER.userId),
-    ).resolves.toBe(4);
-    await fixture.service.updateHashWithoutInvalidating(
-      USER.userId,
+  it('increments auth version and upgrades the password hash without session invalidation', async () => {
+    const f = fixture();
+    await expect(f.service.incrementAuthVersion(5)).resolves.toBe(4);
+    await f.service.updateHashWithoutInvalidating(5, 'new-hash');
+    expect(f.repository.upgradePasswordHash).toHaveBeenCalledWith(
+      5,
       'new-hash',
     );
-    expect(fixture.users.update).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: USER.userId }),
-      { passwordHash: 'new-hash' },
-    );
-
-    fixture.dataSource.query.mockResolvedValue([[], 0]);
-    await expect(fixture.service.incrementAuthVersion(404)).rejects.toEqual(
-      new NotFoundException('User not found'),
-    );
+    f.repository.incrementAuthVersion.mockResolvedValue(null);
+    await expect(f.service.incrementAuthVersion(404)).rejects.toMatchObject({
+      code: 'user_not_found',
+    });
   });
 });
-
-function createFixture() {
-  const query = chain({
-    getOne: vi.fn(),
-    execute: vi.fn(),
-  });
-  const users = {
-    createQueryBuilder: vi.fn().mockReturnValue(query),
-    existsBy: vi.fn(),
-    create: vi.fn(),
-    save: vi.fn(),
-    findOne: vi.fn(),
-    update: vi.fn().mockResolvedValue({ affected: 1 }),
-  };
-  const roles = { findOneBy: vi.fn() };
-  const dataSource = { query: vi.fn() };
-  const passwords = {
-    hash: vi.fn(),
-    verify: vi.fn(),
-  };
-  const config = { temporaryPasswordSeconds: 86_400 };
-  const service = new UsersService(
-    users as never,
-    roles as never,
-    dataSource as never,
-    passwords as never,
-    config as never,
-  );
-  return { service, users, roles, dataSource, passwords, query };
-}
-
-function chain(extra: Record<string, ReturnType<typeof vi.fn>>) {
-  const value: Record<string, ReturnType<typeof vi.fn>> = {
-    addSelect: vi.fn(),
-    innerJoinAndSelect: vi.fn(),
-    where: vi.fn(),
-    update: vi.fn(),
-    set: vi.fn(),
-    andWhere: vi.fn(),
-    ...extra,
-  };
-  for (const method of Object.values(value)) {
-    if (!method.getMockImplementation()) {
-      method.mockReturnValue(value);
-    }
-  }
-  return value;
-}

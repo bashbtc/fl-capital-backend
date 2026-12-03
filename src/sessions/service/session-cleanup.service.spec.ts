@@ -76,7 +76,7 @@ describe('SessionCleanupService', () => {
     );
     await expect(safely.runSafely()).resolves.toBeUndefined();
     expect(error).toHaveBeenCalledWith(
-      { error: cleanupError },
+      { errorCode: 'internal_error' },
       'Authentication cleanup failed',
     );
 

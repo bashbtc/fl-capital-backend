@@ -6,6 +6,7 @@ import {
   Param,
   ParseUUIDPipe,
   Query,
+  Req,
   Res,
 } from '@nestjs/common';
 import { CurrentUser } from '@nestjs/authentication';
@@ -21,7 +22,9 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import { ImpersonationAccess } from '../../impersonation/impersonation.js';
+import { ImpersonationService } from '../../impersonation/service/impersonation.service.js';
 import { SessionPolicy } from '../../authorization/policy/session.policy.js';
 import { AuthCookieService } from '../../auth/service/auth-cookie.service.js';
 import type { AuthPrincipal } from '../../auth/auth.types.js';
@@ -39,9 +42,11 @@ export class SessionsController {
   constructor(
     private readonly sessions: SessionsService,
     private readonly cookies: AuthCookieService,
+    private readonly impersonation: ImpersonationService,
   ) {}
 
   @Get()
+  @ImpersonationAccess('read')
   @ApiOperation({ summary: 'Получить список сессий текущего пользователя' })
   @ApiOkResponse({
     description: 'Активные сессии текущего пользователя.',
@@ -51,7 +56,16 @@ export class SessionsController {
   @ApiUnauthorizedResponse({
     description: 'Файл cookie с access-токеном недействителен.',
   })
-  list(@CurrentUser() user: AuthPrincipal): Promise<SessionResponseDto[]> {
+  list(
+    @CurrentUser() user: AuthPrincipal,
+    @Req() request: Request,
+  ): Promise<SessionResponseDto[]> {
+    if (user.impersonation)
+      return this.impersonation.sessionRead(
+        user,
+        request.id as string,
+        (manager) => this.sessions.list(user.userId, user.sessionUuid, manager),
+      );
     return this.sessions.list(user.userId, user.sessionUuid);
   }
 

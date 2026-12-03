@@ -1,16 +1,12 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Inject,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { SessionError } from '../sessions.errors.js';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   authenticationMethodsMatch,
   isPasswordOnlyAuthentication,
   type AuthenticationMethod,
 } from '../../auth/authentication-method.js';
 import type { AuthPrincipal } from '../../auth/auth.types.js';
+import type { EntityManager } from 'typeorm';
 import {
   IpGeolocationProvider,
   type IpLocation,
@@ -24,6 +20,7 @@ import {
   type SessionActivityCursor,
 } from '../repository/session.repository.js';
 import type { SessionRevokeReason } from '../session-revoke-reason.js';
+import type { AdministratorSessionState } from '../repository/session.repository.js';
 import {
   sessionsConfig,
   type RegisteredSessionsConfig,
@@ -92,7 +89,7 @@ export class SessionsService {
     });
 
     if (result.outcome === 'account_ineligible') {
-      throw new ForbiddenException('Account can no longer sign in');
+      throw new SessionError('session_account_ineligible');
     }
     if (result.outcome === 'family_unavailable') {
       throw new Error('Refresh-token family was not created for the session');
@@ -176,11 +173,57 @@ export class SessionsService {
     };
   }
 
-  async list(userId: number, currentSessionUuid: string) {
-    const rows = await this.repository.findActiveForUser(userId);
-    return rows.map((session) => ({
+  async list(
+    userId: number,
+    currentSessionUuid: string,
+    manager?: EntityManager,
+  ) {
+    const rows = await (manager
+      ? this.repository.findActiveForUser(userId, manager)
+      : this.repository.findActiveForUser(userId));
+    return rows.map((session) =>
+      this.sessionResponse(session, currentSessionUuid),
+    );
+  }
+
+  async listForAdministrator(
+    userId: number,
+    state: AdministratorSessionState,
+    page: number,
+    pageSize: number,
+  ) {
+    const [rows, total] = await this.repository.findPageForAdministrator(
+      userId,
+      state,
+      page,
+      pageSize,
+    );
+    return {
+      items: rows.map((session) => ({
+        ...this.sessionResponse(session, null),
+        state:
+          !session.revokedAt && session.expiresAt > new Date()
+            ? ('active' as const)
+            : ('ended' as const),
+        revokedAt: session.revokedAt,
+        revokeReason: session.revokeReason,
+      })),
+      page,
+      pageSize,
+      total,
+      pages: Math.max(1, Math.ceil(total / pageSize)),
+    };
+  }
+
+  private sessionResponse(
+    session: LoginSessionEntity,
+    currentSessionUuid: string | null,
+  ) {
+    return {
       id: session.sessionUuid,
-      current: session.sessionUuid === currentSessionUuid,
+      current:
+        currentSessionUuid !== null &&
+        session.sessionUuid === currentSessionUuid,
       signedInAt: session.createdAt,
       lastSeenAt: session.lastSeenAt,
       expiresAt: session.expiresAt,
@@ -207,7 +250,7 @@ export class SessionsService {
         session.lastDeviceType,
       ),
       authenticationMethods: session.authenticationMethods,
-    }));
+    };
   }
 
   async activity(
@@ -224,7 +267,7 @@ export class SessionsService {
       limit + 1,
     );
     if (!rows) {
-      throw new NotFoundException('Session not found');
+      throw new SessionError('session_not_found');
     }
 
     const hasMore = rows.length > limit;
@@ -271,7 +314,7 @@ export class SessionsService {
       reason,
     );
     if (!revoked) {
-      throw new NotFoundException('Active session not found');
+      throw new SessionError('session_not_found');
     }
   }
 
@@ -366,7 +409,7 @@ export class SessionsService {
         loginSessionActivityId: Number(parsed.id),
       };
     } catch {
-      throw new BadRequestException('Invalid session activity cursor');
+      throw new SessionError('session_activity_cursor_invalid');
     }
   }
 }

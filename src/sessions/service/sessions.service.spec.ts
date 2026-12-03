@@ -1,8 +1,3 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { SessionsService } from './sessions.service.js';
 
 const USER = {
@@ -98,7 +93,7 @@ describe('SessionsService', () => {
     });
     await expect(
       disabled.service.create(SESSION_UUID, USER as never, ['pwd'], {}),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toMatchObject({ kind: 'forbidden' });
   });
 
   it('records changed public addresses as access activity', async () => {
@@ -304,7 +299,7 @@ describe('SessionsService', () => {
     expect(page.nextCursor).toEqual(expect.any(String));
     await expect(
       fixture.service.activity(USER.userId, SESSION_UUID, 'invalid', 20),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toMatchObject({ kind: 'validation' });
   });
 
   it('keeps activity owner-only and reports inactive revocation as not found', async () => {
@@ -313,10 +308,10 @@ describe('SessionsService', () => {
     fixture.repository.revokeOwned.mockResolvedValue(false);
     await expect(
       fixture.service.activity(USER.userId, SESSION_UUID, undefined, 20),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    ).rejects.toMatchObject({ kind: 'not_found' });
     await expect(
       fixture.service.revokeOwned(USER.userId, SESSION_UUID),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    ).rejects.toMatchObject({ kind: 'not_found' });
   });
 
   it('supports idempotent revocation for public sign-out', async () => {
@@ -358,7 +353,7 @@ describe('SessionsService', () => {
 
     await expect(
       fixture.service.activity(USER.userId, SESSION_UUID, invalid, 20),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toMatchObject({ kind: 'validation' });
     await expect(
       fixture.service.activity(USER.userId, SESSION_UUID, valid, 20),
     ).resolves.toMatchObject({ items: [], nextCursor: null });

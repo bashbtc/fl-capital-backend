@@ -44,6 +44,11 @@ import { LoginSessionActivityEntity } from './login-session-activity.entity.js';
 @Index('idx_login_session_active_user_last_seen', ['userId', 'lastSeenAt'], {
   where: '"revoked_at" IS NULL AND "deleted_at" IS NULL',
 })
+@Index(
+  'idx_login_session_user_last_seen_all',
+  ['userId', 'lastSeenAt', 'loginSessionId'],
+  { where: '"deleted_at" IS NULL' },
+)
 export class LoginSessionEntity {
   @PrimaryGeneratedColumn('increment', {
     name: 'login_session_id',

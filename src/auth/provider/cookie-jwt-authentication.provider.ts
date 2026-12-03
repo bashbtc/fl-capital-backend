@@ -10,6 +10,11 @@ import { ACCESS_COOKIE_NAME } from '../auth.constants.js';
 import type { AuthPrincipal, AuthSessionClaims } from '../auth.types.js';
 import { SessionsService } from '../../sessions/service/sessions.service.js';
 import { AccessTokenVerifierService } from '../service/access-token-verifier.service.js';
+import { ImpersonationService } from '../../impersonation/service/impersonation.service.js';
+import {
+  IMPERSONATION_ACCESS,
+  type ImpersonationAccessMode,
+} from '../../impersonation/impersonation.js';
 
 function cookie(header: string | undefined): string | null {
   const prefix = `${ACCESS_COOKIE_NAME}=`;
@@ -29,6 +34,7 @@ export class CookieJwtAuthenticationProvider extends AuthenticationProvider<
     private readonly accessTokens: AccessTokenVerifierService,
     private readonly sessions: SessionsService,
     registry: AuthenticationRegistry,
+    private readonly impersonation: ImpersonationService,
   ) {
     super();
     registry.registerProvider(this);
@@ -59,8 +65,17 @@ export class CookieJwtAuthenticationProvider extends AuthenticationProvider<
       throw new AuthenticationError('Session is no longer active');
     }
 
+    const access = Reflect.getMetadata(
+      IMPERSONATION_ACCESS,
+      context.getHandler(),
+    ) as ImpersonationAccessMode | undefined;
     return {
-      user,
+      user: await this.impersonation.resolve(
+        user,
+        access,
+        request.id as string,
+        request.get('x-impersonation-context'),
+      ),
       session: claims,
       ...(user.authenticationMethods.includes('mfa')
         ? { mfa: 'verified' as const }

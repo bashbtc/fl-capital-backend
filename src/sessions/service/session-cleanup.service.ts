@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '../../errors/application-error.js';
 import {
   Inject,
   Injectable,
@@ -79,7 +80,10 @@ export class SessionCleanupService
         );
       }
     } catch (error) {
-      this.logger.error({ error }, 'Authentication cleanup failed');
+      this.logger.error(
+        safeErrorDetails(error),
+        'Authentication cleanup failed',
+      );
     }
   }
 }

@@ -11,11 +11,38 @@ export class UserAdministrationPolicy {
     return this.capabilities.allows(user, Capability.UserProvision);
   }
 
+  read(user: AuthPrincipal | null): boolean {
+    return this.capabilities.allows(user, Capability.UserRead);
+  }
+
+  update(user: AuthPrincipal | null): boolean {
+    return this.capabilities.allows(user, Capability.UserUpdate);
+  }
+
+  block(user: AuthPrincipal | null): boolean {
+    return this.capabilities.allows(user, Capability.UserBlock);
+  }
+
   resetPassword(user: AuthPrincipal | null): boolean {
     return this.capabilities.allows(user, Capability.UserResetPassword);
   }
 
   resetMfa(user: AuthPrincipal | null): boolean {
     return this.capabilities.allows(user, Capability.UserResetMfa);
+  }
+
+  readSessions(user: AuthPrincipal | null): boolean {
+    return this.capabilities.allows(user, Capability.UserSessionRead);
+  }
+
+  revokeSession(user: AuthPrincipal | null): boolean {
+    return this.capabilities.allows(user, Capability.UserSessionRevoke);
+  }
+
+  impersonate(user: AuthPrincipal | null): boolean {
+    return (
+      !user?.impersonation &&
+      this.capabilities.allows(user, Capability.UserImpersonate)
+    );
   }
 }

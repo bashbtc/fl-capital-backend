@@ -58,6 +58,8 @@ export interface SessionActivityCursor {
   loginSessionActivityId: number;
 }
 
+export type AdministratorSessionState = 'all' | 'active' | 'ended';
+
 export type OpenSessionResult =
   | { outcome: 'opened'; session: LoginSessionEntity }
   | { outcome: 'family_unavailable' }
@@ -278,14 +280,48 @@ export class SessionRepository {
     });
   }
 
-  findActiveForUser(userId: number): Promise<LoginSessionEntity[]> {
-    return this.loginSessionRepository
+  findActiveForUser(
+    userId: number,
+    manager?: EntityManager,
+  ): Promise<LoginSessionEntity[]> {
+    return (
+      manager
+        ? manager.getRepository(LoginSessionEntity)
+        : this.loginSessionRepository
+    )
       .createQueryBuilder('session')
       .where('session.user_id = :userId', { userId })
       .andWhere('session.revoked_at IS NULL')
       .andWhere('session.expires_at > now()')
       .orderBy('session.last_seen_at', 'DESC')
       .getMany();
+  }
+
+  findPageForAdministrator(
+    userId: number,
+    state: AdministratorSessionState,
+    page: number,
+    pageSize: number,
+  ): Promise<[LoginSessionEntity[], number]> {
+    const query = this.loginSessionRepository
+      .createQueryBuilder('session')
+      .where('session.user_id = :userId', { userId })
+      .andWhere('session.deleted_at IS NULL');
+    if (state === 'active') {
+      query
+        .andWhere('session.revoked_at IS NULL')
+        .andWhere('session.expires_at > now()');
+    } else if (state === 'ended') {
+      query.andWhere(
+        '(session.revoked_at IS NOT NULL OR session.expires_at <= now())',
+      );
+    }
+    return query
+      .orderBy('session.last_seen_at', 'DESC')
+      .addOrderBy('session.login_session_id', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize)
+      .getManyAndCount();
   }
 
   async findOwnedActivity(
@@ -361,6 +397,22 @@ export class SessionRepository {
     return this.revokeAllForLockedUserInTransaction(
       manager,
       userId,
+      revokedAt,
+      reason,
+    );
+  }
+
+  revokeForLockedUser(
+    manager: EntityManager,
+    userId: number,
+    sessionUuid: string,
+    revokedAt: Date,
+    reason: SessionRevokeReason,
+  ): Promise<boolean> {
+    return this.revokeOwnedInTransaction(
+      manager,
+      userId,
+      sessionUuid,
       revokedAt,
       reason,
     );

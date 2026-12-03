@@ -41,6 +41,69 @@ describe('committed OpenAPI contract', () => {
     });
     expect(operationInventory(document)).toEqual(
       [
+        'GET /customers',
+        'GET /customers/configuration',
+        'GET /customers/{customerId}/kyc',
+        'GET /customers/{customerId}/kyc/{checkId}/responses',
+        'POST /customers/{customerId}/kyc',
+        'POST /customers/{customerId}/kyc/{checkId}/reveal',
+        'POST /customers/{customerId}/kyc/{checkId}/resolve',
+        'POST /customers/{customerId}/kyc/{checkId}/responses/{exchangeId}/reveal',
+        'GET /customers/{id}',
+        'GET /customers/{id}/activity',
+        'GET /customers/{id}/investor',
+        'GET /customers/{id}/investor/tests',
+        'POST /customers/{id}/investor/tests',
+        'GET /customers/{id}/investor/tests/{attemptId}',
+        'POST /customers/{id}/investor/tests/{attemptId}/documents',
+        'POST /customers/{id}/investor/documents/{documentId}/preview',
+        'POST /customers/{id}/investor/tests/{attemptId}/attachments',
+        'DELETE /customers/{id}/investor/tests/{attemptId}/attachments/{attachmentId}',
+        'POST /customers/{id}/investor/tests/{attemptId}/complete',
+        'POST /customers/{id}/investor/tests/{attemptId}/cancel',
+        'PATCH /customers/{id}/investor/qualification',
+
+        'GET /customers/{id}/bank-accounts',
+        'GET /customers/{id}/consents',
+        'GET /customers/{id}/documents',
+        'GET /customers/{id}/notes',
+        'GET /customers/{customerId}/company-checks',
+        'POST /customers/{customerId}/company-checks',
+        'GET /customers/{customerId}/company-checks/{checkId}',
+        'POST /customers/{customerId}/company-checks/{checkId}/reveal',
+        'GET /customers/{customerId}/company-checks/{checkId}/requests',
+        'POST /customers/{customerId}/company-checks/{checkId}/requests/{requestId}/reveal',
+        'GET /customers/{id}/ownership',
+        'GET /customers/{id}/ownership/history',
+        'POST /customers/{id}/ownership/revisions/{revision}/reveal',
+        'POST /customers/{id}/ownership/evidence/reveal',
+        'PUT /customers/{id}/ownership',
+        'GET /customers/{id}/persons/{personId}/identity-document',
+        'GET /customers/{id}/questionnaire',
+        'GET /customers/{id}/readiness',
+        'GET /customers/{id}/representatives',
+        'GET /customers/{id}/reviews',
+        'GET /customers/{id}/wallets',
+        'PATCH /customers/{id}',
+        'PATCH /customers/{id}/bank-accounts/{accountId}',
+        'PATCH /customers/{id}/representatives/{personId}',
+        'POST /customers',
+        'POST /customers/{id}/bank-accounts',
+        'POST /customers/{id}/consents',
+        'POST /customers/{id}/consents/{consentId}/preview',
+        'POST /customers/{id}/consents/{consentId}/signed-file',
+        'POST /customers/{id}/documents',
+        'POST /customers/{id}/documents/{fileId}/finalize',
+        'POST /customers/{id}/documents/{fileId}/download',
+        'POST /customers/{id}/notes',
+        'POST /customers/{id}/persons/{personId}/identity-document/reveal',
+        'POST /customers/{id}/representatives',
+        'POST /customers/{id}/reviews',
+        'POST /customers/{id}/wallets',
+        'DELETE /customers/{id}/wallets/{walletId}',
+        'POST /customers/{id}/activity/{eventId}/reveal',
+        'PUT /customers/{id}/persons/{personId}/identity-document',
+        'PUT /customers/{id}/questionnaire',
         'GET /',
         'GET /health/ready',
         'POST /auth/sign-in',
@@ -48,6 +111,8 @@ describe('committed OpenAPI contract', () => {
         'POST /auth/sign-out',
         'POST /auth/sign-out-all',
         'GET /auth/me',
+        'POST /auth/impersonation',
+        'DELETE /auth/impersonation',
         'POST /auth/password/complete',
         'POST /auth/password/change',
         'POST /auth/mfa/enroll',
@@ -55,7 +120,16 @@ describe('committed OpenAPI contract', () => {
         'GET /sessions',
         'GET /sessions/{sessionUuid}/activity',
         'DELETE /sessions/{sessionUuid}',
+        'DELETE /users/{userId}/sessions/{sessionUuid}',
         'POST /users',
+        'GET /users',
+        'GET /users/{userId}',
+        'PATCH /users/{userId}',
+        'GET /users/{userId}/activity',
+        'GET /users/{userId}/sessions',
+        'GET /users/{userId}/sessions/{sessionUuid}/activity',
+        'POST /users/{userId}/block',
+        'POST /users/{userId}/unblock',
         'POST /users/{userId}/reset-password',
         'POST /users/{userId}/reset-mfa',
       ].sort(),
@@ -102,6 +176,15 @@ describe('committed OpenAPI contract', () => {
       ['/sessions/{sessionUuid}/activity', 'get'],
       ['/sessions/{sessionUuid}', 'delete'],
       ['/users', 'post'],
+      ['/users', 'get'],
+      ['/users/{userId}', 'get'],
+      ['/users/{userId}', 'patch'],
+      ['/users/{userId}/activity', 'get'],
+      ['/users/{userId}/sessions', 'get'],
+      ['/users/{userId}/sessions/{sessionUuid}/activity', 'get'],
+      ['/users/{userId}/sessions/{sessionUuid}', 'delete'],
+      ['/users/{userId}/block', 'post'],
+      ['/users/{userId}/unblock', 'post'],
       ['/users/{userId}/reset-password', 'post'],
       ['/users/{userId}/reset-mfa', 'post'],
     ] as const) {
@@ -152,6 +235,89 @@ describe('committed OpenAPI contract', () => {
       operation(document, '/auth/mfa/confirm', 'post').requestBody,
     ).toBeDefined();
     expect(operation(document, '/users', 'post').requestBody).toBeDefined();
+  });
+
+  it('requires all three names in create and update contracts', () => {
+    for (const name of ['CreateUserDto', 'UpdateUserDto']) {
+      const schema = document.components!.schemas![name] as {
+        required: string[];
+      };
+      expect(schema.required).toEqual(
+        expect.arrayContaining([
+          'firstName',
+          'middleName',
+          'lastName',
+          'email',
+          'roleCode',
+        ]),
+      );
+    }
+  });
+
+  it('publishes integer backend IDs and restricts one-time secrets to provisioning/reset responses', () => {
+    const schemas = document.components!.schemas!;
+    for (const name of [
+      'UserAdministrationResponseDto',
+      'PasswordResetResponseDto',
+    ]) {
+      const schema = schemas[name] as {
+        properties: Record<string, { type: string }>;
+      };
+      expect(schema.properties.userId?.type).toBe('integer');
+    }
+    for (const name of [
+      'UserAdministrationResponseDto',
+      'UserSessionResponseDto',
+      'UserActivityResponseDto',
+    ]) {
+      const schema = schemas[name] as { properties: Record<string, unknown> };
+      for (const field of [
+        'temporaryPassword',
+        'passwordHash',
+        'secret',
+        'pendingSecret',
+        'accessToken',
+        'refreshToken',
+        'familyKey',
+      ])
+        expect(schema.properties).not.toHaveProperty(field);
+    }
+    for (const name of [
+      'UserProvisioningResponseDto',
+      'PasswordResetResponseDto',
+    ])
+      expect(
+        (schemas[name] as { properties: object }).properties,
+      ).toHaveProperty('temporaryPassword');
+  });
+
+  it('documents activity attribution and nullable session revoke reasons', () => {
+    const activity = document.components!.schemas!.UserActivityResponseDto as {
+      required: string[];
+      properties: Record<string, { enum?: unknown[]; nullable?: boolean }>;
+    };
+    expect(activity.required).toEqual(
+      expect.arrayContaining([
+        'source',
+        'subjectUserId',
+        'actorUserId',
+        'actorKind',
+        'actorId',
+        'effectiveUserId',
+        'payloadVersion',
+        'resourceType',
+        'resourceId',
+        'actorSessionUuid',
+        'impersonationSessionUuid',
+        'reason',
+      ]),
+    );
+    expect(activity.properties.source?.enum).toEqual(['audit', 'session']);
+    expect(activity.properties.reason?.nullable).toBe(true);
+    const session = document.components!.schemas!.UserSessionResponseDto as {
+      properties: Record<string, { enum: unknown[] }>;
+    };
+    expect(session.properties.revokeReason?.enum).toContain(null);
   });
 });
 

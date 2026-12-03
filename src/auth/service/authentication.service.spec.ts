@@ -1,6 +1,5 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { AuthenticationError } from '@nestjs/authentication';
-import { MfaEnrollmentRequiredException } from '../exception/mfa-enrollment-required.exception.js';
+import { AuthError } from '../auth.errors.js';
 import { AuthenticationService } from './authentication.service.js';
 
 const USER = {
@@ -111,9 +110,7 @@ describe('AuthenticationService', () => {
 
       await expect(
         fixture.service.signIn(USER.email, 'password', undefined, {}),
-      ).rejects.toEqual(
-        new UnauthorizedException('Email or password is invalid'),
-      );
+      ).rejects.toEqual(new AuthError('invalid_credentials'));
       expect(fixture.telemetry.recordSignInFailure).toHaveBeenCalledOnce();
       expect(fixture.tokens.issue).not.toHaveBeenCalled();
     },
@@ -128,7 +125,7 @@ describe('AuthenticationService', () => {
 
     await expect(
       fixture.service.signIn(USER.email, 'password', undefined, {}),
-    ).rejects.toBeInstanceOf(ConflictException);
+    ).rejects.toMatchObject({ kind: 'conflict' });
     expect(fixture.telemetry.recordSignInFailure).toHaveBeenCalledOnce();
   });
 
@@ -243,7 +240,7 @@ describe('AuthenticationService', () => {
     });
 
     await expect(fixture.service.refresh('refresh')).rejects.toBeInstanceOf(
-      MfaEnrollmentRequiredException,
+      AuthError,
     );
     expect(fixture.tokens.revoke).toHaveBeenCalledWith('refresh');
     expect(fixture.tokens.refresh).not.toHaveBeenCalled();
@@ -259,7 +256,7 @@ describe('AuthenticationService', () => {
     });
 
     await expect(fixture.service.refresh('refresh')).rejects.toEqual(
-      new UnauthorizedException('Refresh session is invalid'),
+      new AuthError('refresh_session_invalid'),
     );
     expect(fixture.tokens.revoke).toHaveBeenCalledWith('refresh');
     expect(fixture.tokens.refresh).not.toHaveBeenCalled();
@@ -269,7 +266,7 @@ describe('AuthenticationService', () => {
     const missingBefore = createFixture();
     missingBefore.store.sessionContextForOpaqueToken.mockResolvedValue(null);
     await expect(missingBefore.service.refresh('refresh')).rejects.toEqual(
-      new UnauthorizedException('Refresh token is invalid'),
+      new AuthError('refresh_token_invalid'),
     );
 
     const missingAfter = createFixture();
@@ -291,7 +288,7 @@ describe('AuthenticationService', () => {
       });
 
     await expect(fixture.service.refresh('refresh')).rejects.toEqual(
-      new UnauthorizedException('Refresh session is invalid'),
+      new AuthError('refresh_session_invalid'),
     );
     expect(fixture.tokens.revoke).toHaveBeenCalledWith(TOKENS.refreshToken);
     expect(fixture.sessions.authenticate).not.toHaveBeenCalled();
@@ -306,7 +303,7 @@ describe('AuthenticationService', () => {
     fixture.sessions.authenticate.mockResolvedValue(null);
 
     await expect(fixture.service.refresh('refresh')).rejects.toEqual(
-      new UnauthorizedException('Session is no longer active'),
+      new AuthError('session_inactive'),
     );
     expect(fixture.tokens.revoke).toHaveBeenCalledWith(TOKENS.refreshToken);
   });
@@ -436,6 +433,7 @@ function createFixture() {
     sessions as never,
     telemetry as never,
     accessTokens as never,
+    { end: vi.fn().mockResolvedValue(undefined) } as never,
   );
   return {
     service,

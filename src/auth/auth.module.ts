@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ImpersonationModule } from '../impersonation/impersonation.module.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SessionsModule } from '../sessions/sessions.module.js';
 import { SessionRetentionRepository } from '../sessions/repository/session-retention.repository.js';
@@ -31,6 +32,7 @@ import { TypeormAuthenticationStore } from './store/typeorm-authentication.store
     ]),
     UsersModule,
     SessionsModule,
+    ImpersonationModule,
   ],
   controllers: [AuthenticationController, PasswordController, MfaController],
   providers: [

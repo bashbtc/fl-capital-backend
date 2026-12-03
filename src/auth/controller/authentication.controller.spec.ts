@@ -2,7 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthenticationController } from './authentication.controller.js';
 import { RATE_LIMIT_POLICY_KEY } from '../../config/rate-limit-policy.decorator.js';
-import { MfaEnrollmentRequiredException } from '../exception/mfa-enrollment-required.exception.js';
+import { AuthError } from '../auth.errors.js';
 
 const PRINCIPAL = {
   userId: 3,
@@ -13,6 +13,7 @@ const PRINCIPAL = {
   mfaEnrollmentRequired: false,
 };
 const RESPONSE_USER = {
+  capabilities: [],
   userId: PRINCIPAL.userId,
   email: PRINCIPAL.email,
   role: PRINCIPAL.role,
@@ -116,12 +117,12 @@ describe('AuthenticationController', () => {
   it('clears stale cookies when a password-only refresh is rejected', async () => {
     const fixture = createFixture();
     fixture.authentication.refresh.mockRejectedValue(
-      new MfaEnrollmentRequiredException(),
+      new AuthError('mfa_enrollment_required'),
     );
 
     await expect(
       fixture.controller.refresh(requestFixture(), fixture.response),
-    ).rejects.toBeInstanceOf(MfaEnrollmentRequiredException);
+    ).rejects.toMatchObject({ code: 'mfa_enrollment_required' });
     expect(fixture.cookies.clear).toHaveBeenCalledWith(fixture.response);
     expect(fixture.cookies.set).not.toHaveBeenCalled();
   });
@@ -144,6 +145,7 @@ describe('AuthenticationController', () => {
     expect(fixture.authentication.signOut).toHaveBeenCalledWith(
       'refresh',
       'access',
+      undefined,
     );
     expect(fixture.cookies.clear).toHaveBeenCalledWith(fixture.response);
   });
@@ -190,6 +192,7 @@ function createFixture() {
     controller: new AuthenticationController(
       authentication as never,
       cookies as never,
+      { resolve: vi.fn(async (user: unknown) => user) } as never,
     ),
   };
 }

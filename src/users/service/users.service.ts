@@ -1,21 +1,15 @@
+import { UserRepository } from '../repository/user.repository.js';
+import { UserError } from '../users.errors.js';
 import { randomBytes } from 'node:crypto';
-import {
-  ConflictException,
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Repository } from 'typeorm';
+import { Inject, Injectable } from '@nestjs/common';
 import { PasswordHasherService } from '../../auth/service/password-hasher.service.js';
 import {
   authConfig,
   type RegisteredAuthConfig,
 } from '../../auth/auth.config.js';
-import { RoleEntity } from '../entity/role.entity.js';
 import { UserEntity } from '../entity/user.entity.js';
 import type { RoleCode } from '../../authorization/role-code.js';
+import { normalizeUserProfile, type UserProfile } from '../user-profile.js';
 
 export interface TemporaryPasswordResult {
   user: UserEntity;
@@ -31,11 +25,7 @@ export class UsersService {
   private readonly temporaryPasswordLifetimeMs: number;
 
   constructor(
-    @InjectRepository(UserEntity)
-    private readonly userRepository: Repository<UserEntity>,
-    @InjectRepository(RoleEntity)
-    private readonly roleRepository: Repository<RoleEntity>,
-    private readonly dataSource: DataSource,
+    private readonly repository: UserRepository,
     private readonly passwords: PasswordHasherService,
     @Inject(authConfig.KEY) config: RegisteredAuthConfig,
   ) {
@@ -43,54 +33,39 @@ export class UsersService {
   }
 
   async findForSignIn(email: string): Promise<UserEntity | null> {
-    return this.userRepository
-      .createQueryBuilder('user')
-      .addSelect('user.passwordHash')
-      .innerJoinAndSelect('user.role', 'role')
-      .where('user.email = :email', { email: normalizeEmail(email) })
-      .getOne();
+    return this.repository.findForSignIn(normalizeEmail(email));
   }
 
   async provision(
     email: string,
     roleCode: RoleCode,
+    profile: UserProfile,
   ): Promise<TemporaryPasswordResult> {
     const normalizedEmail = normalizeEmail(email);
-    const role = await this.roleRepository.findOneBy({ code: roleCode });
+    const normalizedProfile = normalizeUserProfile(profile);
+    const role = await this.repository.findRole(roleCode);
 
     if (!role) {
-      throw new NotFoundException('Role not found');
+      throw new UserError('user_role_not_found');
     }
 
-    if (await this.userRepository.existsBy({ email: normalizedEmail })) {
-      throw new ConflictException('A user with this email already exists');
+    if (await this.repository.emailIsReserved(normalizedEmail)) {
+      throw new UserError('user_email_reserved');
     }
 
     const temporaryPassword = this.generateTemporaryPassword();
     const passwordHash = await this.passwords.hash(temporaryPassword);
     const expiresAt = new Date(Date.now() + this.temporaryPasswordLifetimeMs);
 
-    try {
-      const user = await this.userRepository.save(
-        this.userRepository.create({
-          roleId: role.roleId,
-          email: normalizedEmail,
-          passwordHash,
-          mustChangePassword: true,
-          temporaryPasswordExpiresAt: expiresAt,
-          status: 'active',
-          authVersion: 1,
-          lastSignedInAt: null,
-        }),
-      );
-      user.role = role;
-      return { user, temporaryPassword };
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new ConflictException('A user with this email already exists');
-      }
-      throw error;
-    }
+    const user = await this.repository.createTemporaryUser({
+      ...normalizedProfile,
+      email: normalizedEmail,
+      passwordHash,
+      role,
+      temporaryPasswordExpiresAt: expiresAt,
+    });
+    user.role = role;
+    return { user, temporaryPassword };
   }
 
   async completeTemporaryPassword(
@@ -112,38 +87,18 @@ export class UsersService {
       user.temporaryPasswordExpiresAt.getTime() <= Date.now() ||
       user.status !== 'active'
     ) {
-      throw new UnauthorizedException(
-        'Temporary password is invalid or expired',
-      );
+      throw new UserError('temporary_password_invalid');
     }
 
     if (await this.passwords.verify(user.passwordHash, newPassword)) {
-      throw new ConflictException('New password must be different');
+      throw new UserError('password_unchanged');
     }
 
     const passwordHash = await this.passwords.hash(newPassword);
-    const result = await this.userRepository
-      .createQueryBuilder()
-      .update()
-      .set({
-        passwordHash,
-        mustChangePassword: false,
-        temporaryPasswordExpiresAt: null,
-        authVersion: () => 'auth_version + 1',
-      })
-      .where('user_id = :userId', { userId: user.userId })
-      .andWhere('deleted_at IS NULL')
-      .andWhere('auth_version = :authVersion', {
-        authVersion: user.authVersion,
-      })
-      .andWhere('must_change_password = true')
-      .andWhere('temporary_password_expires_at > now()')
-      .execute();
-
-    if (result.affected !== 1) {
-      throw new UnauthorizedException(
-        'Temporary password is invalid or expired',
-      );
+    if (
+      !(await this.repository.completeTemporaryPassword(user, passwordHash))
+    ) {
+      throw new UserError('temporary_password_invalid');
     }
 
     user.authVersion += 1;
@@ -157,35 +112,23 @@ export class UsersService {
     currentPassword: string,
     newPassword: string,
   ): Promise<UserEntity> {
-    const user = await this.userRepository
-      .createQueryBuilder('user')
-      .addSelect('user.passwordHash')
-      .where('user.user_id = :userId', { userId })
-      .getOne();
+    const user = await this.repository.findForPasswordChange(userId);
     const valid = await this.passwords.verify(
       user?.passwordHash,
       currentPassword,
     );
 
     if (!user || !valid || user.status !== 'active') {
-      throw new UnauthorizedException('Current password is invalid');
+      throw new UserError('current_password_invalid');
     }
 
     if (await this.passwords.verify(user.passwordHash, newPassword)) {
-      throw new ConflictException('New password must be different');
+      throw new UserError('password_unchanged');
     }
 
     const passwordHash = await this.passwords.hash(newPassword);
-    const result = await this.userRepository.update(
-      {
-        userId,
-        authVersion: user.authVersion,
-        deletedAt: IsNull(),
-      },
-      { passwordHash, authVersion: user.authVersion + 1 },
-    );
-    if (result.affected !== 1) {
-      throw new UnauthorizedException('Current password is invalid');
+    if (!(await this.repository.changePassword(user, passwordHash))) {
+      throw new UserError('current_password_invalid');
     }
     user.passwordHash = passwordHash;
     user.authVersion += 1;
@@ -193,43 +136,19 @@ export class UsersService {
   }
 
   async incrementAuthVersion(userId: number): Promise<number> {
-    const result = (await this.dataSource.query(
-      `UPDATE auth."user"
-          SET auth_version = auth_version + 1, updated_at = now()
-        WHERE user_id = $1
-          AND deleted_at IS NULL
-      RETURNING auth_version`,
-      [userId],
-    )) as [{ auth_version: number }[], number];
-    const rows = result[0];
-
-    if (!rows[0]) {
-      throw new NotFoundException('User not found');
-    }
-
-    return rows[0].auth_version;
+    const version = await this.repository.incrementAuthVersion(userId);
+    if (version === null) throw new UserError('user_not_found');
+    return version;
   }
 
   async updateHashWithoutInvalidating(
     userId: number,
     passwordHash: string,
   ): Promise<void> {
-    await this.userRepository.update(
-      { userId, deletedAt: IsNull() },
-      { passwordHash },
-    );
+    await this.repository.upgradePasswordHash(userId, passwordHash);
   }
 
   private generateTemporaryPassword(): string {
     return randomBytes(18).toString('base64url');
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === '23505'
-  );
 }

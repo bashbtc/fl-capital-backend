@@ -24,8 +24,25 @@ import { USER_STATUSES, type UserStatus } from '../user-status.js';
 })
 @Check('chk_user_auth_version_positive', '"auth_version" > 0')
 @Check(
+  'chk_user_first_name_present',
+  '"first_name" IS NOT NULL AND btrim("first_name") <> \'\'',
+)
+@Check(
+  'chk_user_middle_name_present',
+  '"middle_name" IS NOT NULL AND btrim("middle_name") <> \'\'',
+)
+@Check(
+  'chk_user_last_name_present',
+  '"last_name" IS NOT NULL AND btrim("last_name") <> \'\'',
+)
+@Check(
   'chk_user_temporary_password_state',
   '"must_change_password" = ("temporary_password_expires_at" IS NOT NULL)',
+)
+@Index(
+  'idx_user_directory',
+  ['status', 'roleId', 'lastName', 'firstName', 'middleName', 'userId'],
+  { where: '"deleted_at" IS NULL' },
 )
 export class UserEntity {
   @PrimaryGeneratedColumn('increment', {
@@ -54,6 +71,33 @@ export class UserEntity {
     comment: 'Normalized email address used to sign in.',
   })
   email: string;
+
+  @Column({
+    name: 'first_name',
+    type: 'varchar',
+    length: 80,
+    nullable: false,
+    comment: 'Required given name for the user profile after backfill.',
+  })
+  firstName: string;
+
+  @Column({
+    name: 'middle_name',
+    type: 'varchar',
+    length: 80,
+    nullable: false,
+    comment: 'Required middle name or patronymic after backfill.',
+  })
+  middleName: string;
+
+  @Column({
+    name: 'last_name',
+    type: 'varchar',
+    length: 80,
+    nullable: false,
+    comment: 'Required family name for the user profile after backfill.',
+  })
+  lastName: string;
 
   @Column({
     name: 'password_hash',

@@ -1,0 +1,25 @@
+{
+  "version": "fortlite-investor-2026-12-03-v2",
+  "files": [
+    {
+      "file": "Заявление на тестирование.docx",
+      "sha256": "0e921691a8727d81ae0baa550a5fd5979ad8c5c23f4dde4ed582c1b244b7fab5",
+      "source": "sibling docs/kval/Заявление на тестирование.docx"
+    },
+    {
+      "file": "Решение .docx",
+      "sha256": "58fe9c03bb55dbd656d7e3665e715856b6443863995ef8419d6c4f1d00508f93",
+      "source": "sibling docs/kval/Решение .docx"
+    },
+    {
+      "file": "УВЕДОМЛЕНИЯ.docx",
+      "sha256": "837083581586305f52b49a299892da82adde06ec7fb375666c34ca14ab633b9e",
+      "source": "sibling docs/kval/УВЕДОМЛЕНИЯ.docx"
+    },
+    {
+      "file": "Приложение_28_таблица.xlsx",
+      "sha256": "4c374dabe18c4cc1f940db8dd1e6e8242aac8934313482383b6345151acc8571",
+      "source": "sibling docs/kval/Приложение_28_таблица.xlsx"
+    }
+  ]
+}

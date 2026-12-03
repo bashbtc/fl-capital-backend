@@ -6,6 +6,7 @@ import {
 import { createTestDataSource } from '../database/test-data-source.js';
 
 const EXPECTED_TABLES = [
+  'impersonation_session',
   'login_session',
   'login_session_activity',
   'mfa_authenticator',
@@ -40,6 +41,24 @@ describe('authentication schema migrations', () => {
 
     expect(applied.map((migration) => migration.name)).toEqual([
       'CreateAuthSchema1792182681849',
+      'AddUserManagement1794339387104',
+      'RequireUserNames1794614400000',
+      'CreateGlobalAudit1794700800000',
+      'AddImpersonation1794787200000',
+      'GrantRuntimePermissions1794960000000',
+      'CreateCustomers1795305600000',
+      'AddCustomerIdentity1795305601000',
+      'AddCustomerFiles1795305602000',
+      'AddCustomerConsents1795305603000',
+      'AddCustomerWallets1795305604000',
+      'UseDocumentStorageLifecycle1795392000000',
+      'AddCustomerAuditSnapshots1795478400000',
+      'AddCustomerCountries1795564800000',
+      'AddBeorgKycChecks1796083200000',
+      'RecordBeorgExchanges1796083201000',
+      'AddCustomerInvestorQualification1796256000000',
+      'AddCustomerOwnership1796256001000',
+      'AddCompanyChecks1796342401000',
     ]);
     expect(await dataSource.showMigrations()).toBe(false);
 
@@ -87,11 +106,17 @@ describe('authentication schema migrations', () => {
     expect(primaryKeys).toHaveLength(EXPECTED_TABLES.length);
     for (const primaryKey of primaryKeys) {
       expect(primaryKey.column_name).toBe(`${primaryKey.table_name}_id`);
+      if (primaryKey.table_name === 'impersonation_session') {
+        expect(primaryKey.data_type).toBe('uuid');
+        expect(primaryKey.default_expression).toBe('uuidv7()');
+        continue;
+      }
       expect(primaryKey.data_type).toBe('integer');
       expect(primaryKey.default_expression).toContain('nextval(');
     }
 
     for (const metadata of dataSource.entityMetadatas) {
+      if (metadata.schema !== 'auth') continue;
       const tableComment = await dataSource.query<
         Array<{ comment: string | null }>
       >(
@@ -127,6 +152,9 @@ describe('authentication schema migrations', () => {
     expect(constraintNames.map((row) => row.name)).toEqual(
       expect.arrayContaining([
         'chk_user_auth_version_positive',
+        'chk_user_first_name_present',
+        'chk_user_middle_name_present',
+        'chk_user_last_name_present',
         'chk_user_temporary_password_state',
         'chk_login_session_authentication_methods',
         'chk_login_session_revocation_state',
@@ -159,6 +187,11 @@ describe('authentication schema migrations', () => {
       {
         type_name: 'authentication_method',
         labels: ['pwd', 'mfa'],
+        comment: expect.any(String),
+      },
+      {
+        type_name: 'impersonation_end_reason',
+        labels: ['manual', 'sign_out', 'expired', 'revoked'],
         comment: expect.any(String),
       },
       {
@@ -208,6 +241,7 @@ describe('authentication schema migrations', () => {
             'role_code',
             'session_device_type',
             'session_revoke_reason',
+            'user_administration_event_type',
             'user_status'
           )`,
     );
@@ -231,7 +265,8 @@ describe('authentication schema migrations', () => {
             ('login_session', 'last_device_type'),
             ('login_session', 'authentication_methods'),
             ('login_session_activity', 'activity_type'),
-            ('login_session_activity', 'device_type')
+            ('login_session_activity', 'device_type'),
+            ('user_administration_event', 'type')
           )
         ORDER BY table_class.relname, attribute.attname`,
     );
@@ -367,7 +402,7 @@ describe('authentication schema migrations', () => {
     const schemaDrift = await dataSource.driver.createSchemaBuilder().log();
     expect(schemaDrift.upQueries).toEqual([]);
 
-    await dataSource.undoLastMigration();
+    for (const _migration of applied) await dataSource.undoLastMigration();
     expect(await dataSource.showMigrations()).toBe(true);
     expect(
       await dataSource.query(`SELECT to_regnamespace('auth') AS auth_schema`),

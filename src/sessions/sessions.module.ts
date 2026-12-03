@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ImpersonationModule } from '../impersonation/impersonation.module.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { RefreshTokenFamilyEntity } from '../auth/entity/refresh-token-family.entity.js';
 import { AuthCookieService } from '../auth/service/auth-cookie.service.js';
@@ -21,6 +22,7 @@ import { SessionsService } from './service/sessions.service.js';
       RefreshTokenFamilyEntity,
     ]),
     GeoipModule,
+    ImpersonationModule,
   ],
   controllers: [SessionsController],
   providers: [

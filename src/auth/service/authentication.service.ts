@@ -1,9 +1,6 @@
+import { AuthError } from '../auth.errors.js';
 import { randomUUID } from 'node:crypto';
-import {
-  ConflictException,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import {
   AuthenticationError,
   TokenService,
@@ -24,8 +21,8 @@ import {
   isMfaAuthentication,
   isPasswordOnlyAuthentication,
 } from '../authentication-method.js';
-import { MfaEnrollmentRequiredException } from '../exception/mfa-enrollment-required.exception.js';
 import { AccessTokenVerifierService } from './access-token-verifier.service.js';
+import { ImpersonationService } from '../../impersonation/service/impersonation.service.js';
 
 export interface IssuedBrowserTokens {
   tokens: TokenPair;
@@ -44,6 +41,7 @@ export class AuthenticationService {
     private readonly sessions: SessionsService,
     private readonly telemetry: AuthenticationTelemetryService,
     private readonly accessTokens: AccessTokenVerifierService,
+    private readonly impersonation: ImpersonationService,
   ) {}
 
   async signIn(
@@ -60,15 +58,12 @@ export class AuthenticationService {
 
     if (!user || !passwordValid || user.status !== 'active') {
       this.telemetry.recordSignInFailure();
-      throw new UnauthorizedException('Email or password is invalid');
+      throw new AuthError('invalid_credentials');
     }
 
     if (user.mustChangePassword) {
       this.telemetry.recordSignInFailure();
-      throw new ConflictException({
-        message: 'Temporary password must be replaced before sign-in',
-        errorCode: 'password_change_required',
-      });
+      throw new AuthError('password_change_required');
     }
 
     if (this.passwords.needsRehash(user.passwordHash)) {
@@ -160,12 +155,12 @@ export class AuthenticationService {
       ) {
         await this.tokens.revoke(refreshToken);
         this.telemetry.recordRefreshFailure();
-        throw new UnauthorizedException('Refresh session is invalid');
+        throw new AuthError('refresh_session_invalid');
       }
       if (!isMfaAuthentication(before.authenticationMethods)) {
         await this.tokens.revoke(refreshToken);
         this.telemetry.recordRefreshFailure();
-        throw new MfaEnrollmentRequiredException();
+        throw new AuthError('mfa_enrollment_required');
       }
     }
 
@@ -179,7 +174,7 @@ export class AuthenticationService {
     }
 
     if (!before) {
-      throw new UnauthorizedException('Refresh token is invalid');
+      throw new AuthError('refresh_token_invalid');
     }
 
     const successor = await this.store.sessionContextForOpaqueToken(
@@ -197,7 +192,7 @@ export class AuthenticationService {
     if (!isCanonicalAuthenticationMethods(claimedMethods)) {
       await this.tokens.revoke(tokens.refreshToken);
       this.telemetry.recordRefreshFailure();
-      throw new UnauthorizedException('Refresh session is invalid');
+      throw new AuthError('refresh_session_invalid');
     }
 
     const principal = await this.sessions.authenticate(
@@ -212,7 +207,7 @@ export class AuthenticationService {
     if (!principal) {
       await this.tokens.revoke(tokens.refreshToken);
       this.telemetry.recordRefreshFailure();
-      throw new UnauthorizedException('Session is no longer active');
+      throw new AuthError('session_inactive');
     }
 
     this.telemetry.recordRefreshSuccess();
@@ -227,13 +222,27 @@ export class AuthenticationService {
   async signOut(
     refreshToken: string | null,
     accessToken: string | null,
+    requestId: string = randomUUID(),
   ): Promise<void> {
     if (refreshToken) {
+      const original =
+        await this.store.sessionContextForOpaqueToken(refreshToken);
+      if (original)
+        await this.impersonation.end(
+          { userId: original.userId, sessionUuid: original.sessionUuid },
+          requestId,
+          'sign_out',
+        );
       await this.tokens.revoke(refreshToken);
     }
     if (accessToken) {
       try {
         const claims = await this.accessTokens.verify(accessToken);
+        await this.impersonation.end(
+          { userId: Number(claims.sub), sessionUuid: claims.sid },
+          requestId,
+          'sign_out',
+        );
         await this.sessions.revokeIfOwned(
           Number(claims.sub),
           claims.sid,

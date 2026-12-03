@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { FOCUS_ORIGIN } from './company-checks/company-checks.types.js';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
@@ -31,6 +32,14 @@ export function startTelemetry(): void {
     instrumentations: [
       getNodeAutoInstrumentations({
         '@opentelemetry/instrumentation-fs': { enabled: false },
+        // Search terms can contain customer names, contacts or document data.
+        '@opentelemetry/instrumentation-http': {
+          startIncomingSpanHook: () => ({ 'url.query': '' }),
+        },
+        '@opentelemetry/instrumentation-undici': {
+          // Company registry identifiers and provider credentials are not exported.
+          ignoreRequestHook: (request) => request.origin === FOCUS_ORIGIN,
+        },
         '@opentelemetry/instrumentation-pg': {
           enhancedDatabaseReporting: false,
         },

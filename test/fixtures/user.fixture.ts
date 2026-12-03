@@ -5,6 +5,9 @@ import type { UserStatus } from '../../src/users/user-status.js';
 import type { RoleCode } from '../../src/authorization/role-code.js';
 
 interface TestUserOptions {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
   email?: string;
   passwordHash?: string;
   roleCode?: RoleCode;
@@ -29,6 +32,9 @@ export async function createTestUser(
   const user = await userRepository.save(
     userRepository.create({
       roleId: role.roleId,
+      firstName: options.firstName ?? `First${sequence}`,
+      middleName: options.middleName ?? `Middle${sequence}`,
+      lastName: options.lastName ?? `Last${sequence}`,
       email: options.email ?? `user-${sequence}@example.com`,
       passwordHash: options.passwordHash ?? 'not-used-by-this-test',
       mustChangePassword,

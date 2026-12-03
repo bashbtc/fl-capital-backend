@@ -9,7 +9,11 @@ import {
 } from '../src/config/configuration.keys.js';
 
 const RAW_ENVIRONMENT_BOUNDARIES = new Set([
+  'src/kyc/kyc.config.ts',
+  'src/company-checks/company-checks.config.ts',
   'src/auth/auth.config.ts',
+  'src/customers/customers.config.ts',
+  'src/documents/documents.config.ts',
   'src/config/app.config.ts',
   'src/database/data-source.ts',
   'src/database/database.config.ts',

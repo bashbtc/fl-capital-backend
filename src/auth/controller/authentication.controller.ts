@@ -34,8 +34,13 @@ import { AuthCookieService } from '../service/auth-cookie.service.js';
 import type { AuthPrincipal } from '../auth.types.js';
 import { AuthenticationService } from '../service/authentication.service.js';
 import { SignInDto } from '../dto/sign-in.dto.js';
-import { AuthenticationResponseDto } from '../dto/authentication-response.dto.js';
-import { MfaEnrollmentRequiredException } from '../exception/mfa-enrollment-required.exception.js';
+import {
+  AuthenticationResponseDto,
+  authenticationResponse,
+} from '../dto/authentication-response.dto.js';
+import { ImpersonationService } from '../../impersonation/service/impersonation.service.js';
+import { ImpersonationAccess } from '../../impersonation/impersonation.js';
+import { AuthError } from '../auth.errors.js';
 import {
   ACCESS_COOKIE_SECURITY,
   REFRESH_COOKIE_SECURITY,
@@ -47,6 +52,7 @@ export class AuthenticationController {
   constructor(
     private readonly authentication: AuthenticationService,
     private readonly cookies: AuthCookieService,
+    private readonly impersonation: ImpersonationService,
   ) {}
 
   @Public()
@@ -136,13 +142,22 @@ export class AuthenticationController {
         userAgent: request.get('user-agent'),
       });
     } catch (error) {
-      if (error instanceof MfaEnrollmentRequiredException) {
+      if (
+        error instanceof AuthError &&
+        error.code === 'mfa_enrollment_required'
+      ) {
         this.cookies.clear(response);
       }
       throw error;
     }
     this.cookies.set(response, issued.tokens, issued.familyExpiresAt);
-    return authenticationResponse(issued.principal);
+    return authenticationResponse(
+      await this.impersonation.resolve(
+        issued.principal,
+        'identity',
+        request.id as string,
+      ),
+    );
   }
 
   @Public()
@@ -161,6 +176,7 @@ export class AuthenticationController {
     await this.authentication.signOut(
       this.cookies.refresh(request),
       this.cookies.access(request),
+      request.id as string,
     );
     this.cookies.clear(response);
   }
@@ -186,6 +202,7 @@ export class AuthenticationController {
 
   @Can(SessionPolicy, 'sessionIdentity')
   @Get('me')
+  @ImpersonationAccess('identity')
   @ApiOperation({
     summary: 'Получить данные текущего аутентифицированного пользователя',
   })
@@ -200,18 +217,4 @@ export class AuthenticationController {
   current(@CurrentUser() user: AuthPrincipal): AuthenticationResponseDto {
     return authenticationResponse(user);
   }
-}
-
-function authenticationResponse(
-  user: AuthPrincipal,
-): AuthenticationResponseDto {
-  return {
-    user: {
-      userId: user.userId,
-      email: user.email,
-      role: user.role,
-      sessionUuid: user.sessionUuid,
-      mfaEnrollmentRequired: user.mfaEnrollmentRequired,
-    },
-  };
 }

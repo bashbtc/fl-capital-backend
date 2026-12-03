@@ -1,9 +1,12 @@
+import { RoleEntity } from '../../src/users/entity/role.entity.js';
+import { UserRepository } from '../../src/users/repository/user.repository.js';
+import { AuditRepository } from '../../src/audit/repository/audit.repository.js';
+import { AuditWriter } from '../../src/audit/service/audit-writer.service.js';
+import { AuditEventRegistry } from '../../src/audit/audit-event.registry.js';
+import { AuditContextFactory } from '../../src/audit/service/audit-context.factory.js';
+import { USER_AUDIT_DEFINITIONS } from '../../src/users/audit/user-audit.definitions.js';
+import { UserActivityRepository } from '../../src/users/repository/user-activity.repository.js';
 import { randomUUID } from 'node:crypto';
-import {
-  ForbiddenException,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { RefreshTokenFamilyEntity } from '../../src/auth/entity/refresh-token-family.entity.js';
 import { RefreshTokenEntity } from '../../src/auth/entity/refresh-token.entity.js';
@@ -21,7 +24,6 @@ import { SessionClientInfoService } from '../../src/sessions/service/session-cli
 import { SessionClientIpService } from '../../src/sessions/service/session-client-ip.service.js';
 import { SessionCleanupService } from '../../src/sessions/service/session-cleanup.service.js';
 import { SessionsService } from '../../src/sessions/service/sessions.service.js';
-import { RoleEntity } from '../../src/users/entity/role.entity.js';
 import { UserEntity } from '../../src/users/entity/user.entity.js';
 import { UserAdministrationRepository } from '../../src/users/repository/user-administration.repository.js';
 import { UserAdministrationService } from '../../src/users/service/user-administration.service.js';
@@ -75,35 +77,29 @@ describe('authentication session lifecycle', () => {
         cleanupIntervalSeconds: 86_400,
       },
     );
-    users = new UsersService(
-      dataSource.getRepository(UserEntity),
-      dataSource.getRepository(RoleEntity),
-      dataSource,
-      passwords,
-      {
-        cookieSecure: false,
-        jwt: {
-          secret: 'integration-jwt-secret-at-least-thirty-two-bytes',
-          issuer: 'issuer',
-          audience: 'audience',
-          accessTokenSeconds: 600,
-        },
-        refresh: { tokenSeconds: 600, familySeconds: 3_600 },
-        temporaryPasswordSeconds: 60,
-        mfa: {
-          encryptionKeys: ['integration-mfa-key-at-least-thirty-two-bytes'],
-          issuer: 'FL Capital',
-          window: 1,
-          maxAttempts: 5,
-          lockoutSeconds: 900,
-        },
-        rateLimit: {
-          signInPerMinute: 5,
-          refreshPerMinute: 30,
-          mfaSetupPerMinute: 10,
-        },
+    users = new UsersService(new UserRepository(dataSource), passwords, {
+      cookieSecure: false,
+      jwt: {
+        secret: 'integration-jwt-secret-at-least-thirty-two-bytes',
+        issuer: 'issuer',
+        audience: 'audience',
+        accessTokenSeconds: 600,
       },
-    );
+      refresh: { tokenSeconds: 600, familySeconds: 3_600 },
+      temporaryPasswordSeconds: 60,
+      mfa: {
+        encryptionKeys: ['integration-mfa-key-at-least-thirty-two-bytes'],
+        issuer: 'FL Capital',
+        window: 1,
+        maxAttempts: 5,
+        lockoutSeconds: 900,
+      },
+      rateLimit: {
+        signInPerMinute: 5,
+        refreshPerMinute: 30,
+        mfaSetupPerMinute: 10,
+      },
+    });
     userAdministration = new UserAdministrationService(
       new UserAdministrationRepository(dataSource),
       passwords,
@@ -112,6 +108,11 @@ describe('authentication session lifecycle', () => {
       new MfaLifecycleRepository(dataSource),
       { emit: vi.fn() } as never,
       { temporaryPasswordSeconds: 60 } as never,
+      new AuditWriter(
+        new AuditEventRegistry(USER_AUDIT_DEFINITIONS),
+        new AuditRepository(),
+      ),
+      new UserActivityRepository(dataSource),
     );
   });
 
@@ -279,7 +280,7 @@ describe('authentication session lifecycle', () => {
     expect(revokedSession.revokedAt).toEqual(revokedFamily.revokedAt);
     await expect(
       sessions.revokeOwned(user.userId, sessionUuid),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    ).rejects.toMatchObject({ kind: 'not_found' });
   });
 
   it('retains US to UK to US history and deduplicates concurrent metadata', async () => {
@@ -574,7 +575,7 @@ describe('authentication session lifecycle', () => {
 
     await expect(
       sessions.create(rejectedSessionUuid, user, ['pwd'], {}),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toMatchObject({ kind: 'forbidden' });
 
     await dataSource.getRepository(UserEntity).update(user.userId, {
       status: 'active',
@@ -648,7 +649,7 @@ describe('authentication session lifecycle', () => {
         CURRENT_PASSWORD,
         REPLACEMENT_PASSWORD,
       ),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({ kind: 'unauthenticated' });
   });
 
   it('reauthorizes administrator writes from locked current role state', async () => {
@@ -672,8 +673,14 @@ describe('authentication session lifecycle', () => {
       .update(administrator.userId, { roleId: userRole.roleId });
 
     await expect(
-      userAdministration.resetPassword(administrator.userId, target.userId),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+      userAdministration.resetPassword(
+        new AuditContextFactory().fromUser(
+          { userId: administrator.userId, sessionUuid: randomUUID() },
+          'session-integration',
+        ),
+        target.userId,
+      ),
+    ).rejects.toMatchObject({ kind: 'forbidden' });
     await expect(
       dataSource.getRepository(UserEntity).findOneByOrFail({
         userId: target.userId,
@@ -696,16 +703,25 @@ describe('authentication session lifecycle', () => {
       .update(administrator.userId, { roleId: administratorRole.roleId });
 
     const reset = await userAdministration.resetPassword(
-      administrator.userId,
+      new AuditContextFactory().fromUser(
+        { userId: administrator.userId, sessionUuid: randomUUID() },
+        'session-integration',
+      ),
       target.userId,
     );
-    expect(reset.user).toMatchObject({
+    const resetUser = await dataSource
+      .getRepository(UserEntity)
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.user_id = :userId', { userId: target.userId })
+      .getOneOrFail();
+    expect(resetUser).toMatchObject({
       authVersion: 2,
       mustChangePassword: true,
       temporaryPasswordExpiresAt: expect.any(Date),
     });
     expect(
-      await passwords.verify(reset.user.passwordHash, reset.temporaryPassword),
+      await passwords.verify(resetUser.passwordHash, reset.temporaryPassword),
     ).toBe(true);
     await expect(
       dataSource.getRepository(RefreshTokenFamilyEntity).findOneByOrFail({

@@ -1,3 +1,4 @@
+import { CustomerPolicy } from './policy/customer.policy.js';
 import { Module } from '@nestjs/common';
 import { DiscoveryModule } from '@nestjs/core';
 import { AccessDeclarationValidator } from './access-declaration.validator.js';
@@ -9,10 +10,16 @@ import { CapabilityCheckerService } from './service/capability-checker.service.j
   imports: [DiscoveryModule],
   providers: [
     AccessDeclarationValidator,
+    CustomerPolicy,
     CapabilityCheckerService,
     SessionPolicy,
     UserAdministrationPolicy,
   ],
-  exports: [CapabilityCheckerService, SessionPolicy, UserAdministrationPolicy],
+  exports: [
+    CustomerPolicy,
+    CapabilityCheckerService,
+    SessionPolicy,
+    UserAdministrationPolicy,
+  ],
 })
 export class AccessControlModule {}

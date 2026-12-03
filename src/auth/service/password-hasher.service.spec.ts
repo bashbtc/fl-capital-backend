@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { PasswordHasherService } from './password-hasher.service.js';
 
 describe('PasswordHasherService', () => {
@@ -24,11 +23,11 @@ describe('PasswordHasherService', () => {
   });
 
   it('enforces the password length boundaries before hashing', async () => {
-    await expect(service.hash('too short')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(service.hash('too short')).rejects.toMatchObject({
+      kind: 'validation',
+    });
     await expect(service.hash('x'.repeat(4_097))).rejects.toThrow(
-      'Password is too long',
+      'password_too_long',
     );
   });
 

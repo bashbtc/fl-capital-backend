@@ -15,8 +15,15 @@ describe('CapabilityCheckerService', () => {
 
   it.each([
     Capability.UserProvision,
+    Capability.UserRead,
+    Capability.UserUpdate,
+    Capability.UserAssignAdministrator,
+    Capability.UserBlock,
     Capability.UserResetPassword,
     Capability.UserResetMfa,
+    Capability.UserSessionRead,
+    Capability.UserSessionRevoke,
+    Capability.UserImpersonate,
   ])('allows an administrator to use %s', (capability) => {
     expect(checker.roleAllows(RoleCode.Administrator, capability)).toBe(true);
     expect(checker.allows(principal(RoleCode.Administrator), capability)).toBe(
@@ -35,9 +42,28 @@ describe('CapabilityCheckerService', () => {
 
   it('derives capabilities from the capability-indexed allowlist', () => {
     expect(checker.capabilitiesFor(RoleCode.Administrator)).toEqual([
+      Capability.CustomerHistoryRead,
+      Capability.CustomerHistoryReveal,
+      Capability.CustomerOwnershipRead,
+      Capability.CustomerOwnershipReveal,
+      Capability.CustomerOwnershipWrite,
+      Capability.CustomerRead,
+      Capability.CustomerWrite,
+      Capability.CustomerPiiRead,
+      Capability.CustomerPiiWrite,
+      Capability.CustomerReview,
+      Capability.CustomerDocumentRead,
+      Capability.CustomerDocumentWrite,
       Capability.UserProvision,
+      Capability.UserRead,
+      Capability.UserUpdate,
+      Capability.UserAssignAdministrator,
+      Capability.UserBlock,
       Capability.UserResetPassword,
       Capability.UserResetMfa,
+      Capability.UserSessionRead,
+      Capability.UserSessionRevoke,
+      Capability.UserImpersonate,
     ]);
     expect(checker.capabilitiesFor(RoleCode.User)).toEqual([]);
   });

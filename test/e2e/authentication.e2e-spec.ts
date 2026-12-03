@@ -1,4 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { AuditEventEntity } from '../../src/audit/entity/audit-event.entity.js';
+import { ImpersonationSessionEntity } from '../../src/impersonation/entity/impersonation-session.entity.js';
+import { ImpersonationService } from '../../src/impersonation/service/impersonation.service.js';
 import { readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { resolve } from 'node:path';
@@ -182,7 +185,8 @@ describe('authentication HTTP API', () => {
 
     for (const response of [wrongPassword, unknownUser, disabledUser]) {
       expect(response.status).toBe(401);
-      expect(response.body.message).toBe('Email or password is invalid');
+      expect(response.body.errorCode).toBe('invalid_credentials');
+      expect(response.body).not.toHaveProperty('message');
       expect(response.headers['set-cookie']).toBeUndefined();
     }
 
@@ -384,7 +388,13 @@ describe('authentication HTTP API', () => {
 
     const provisioned = await post('/users')
       .set('Cookie', cookieHeader(adminCookies))
-      .send({ email: 'NEW@Example.com', roleCode: 'user' });
+      .send({
+        firstName: 'Новый',
+        middleName: 'Тестовый',
+        lastName: 'Пользователь',
+        email: 'NEW@Example.com',
+        roleCode: 'user',
+      });
     expect(provisioned.status).toBe(201);
     expect(provisioned.body).toEqual({
       user: expect.objectContaining({
@@ -393,6 +403,7 @@ describe('authentication HTTP API', () => {
         mustChangePassword: true,
       }),
       temporaryPassword: expect.any(String),
+      temporaryPasswordExpiresAt: expect.any(String),
     });
 
     const mustChange = await signIn(
@@ -420,6 +431,281 @@ describe('authentication HTTP API', () => {
     expect(enrollmentSignIn.body.user.mfaEnrollmentRequired).toBe(true);
     expectUsableCookie(responseCookies(enrollmentSignIn), 'flcapital_access');
     expectClearedCookie(responseCookies(enrollmentSignIn), 'flcapital_refresh');
+  });
+
+  it('manages the user directory, profile, access state, sessions, and audit timeline', async () => {
+    const administrator = await seedUser({
+      email: 'directory-admin@example.com',
+      roleCode: 'administrator',
+    });
+    const target = await seedUser({
+      firstName: 'Борис',
+      middleName: 'Сергеевич',
+      lastName: 'Петров',
+      email: 'directory-user@example.com',
+    });
+    const adminCookies = responseCookies(
+      await signIn(administrator.email, PASSWORD),
+    );
+    const targetCookies = responseCookies(await signIn(target.email, PASSWORD));
+    const adminCookie = cookieHeader(adminCookies);
+
+    const directory = await request(server)
+      .get('/users')
+      .query({ q: String(target.userId), role: 'user', page: 1, pageSize: 10 })
+      .set('Cookie', adminCookie);
+    expect(directory.status).toBe(200);
+    expect(directory.body).toMatchObject({ total: 1, page: 1, pages: 1 });
+    expect(directory.body.items).toEqual([
+      expect.objectContaining({
+        userId: target.userId,
+        firstName: 'Борис',
+        middleName: 'Сергеевич',
+        lastName: 'Петров',
+        status: 'active',
+        mfaState: 'enrolled',
+      }),
+    ]);
+
+    const current = directory.body.items[0] as { updatedAt: string };
+    const updated = await request(server)
+      .patch(`/users/${target.userId}`)
+      .set('Origin', FRONTEND_ORIGIN)
+      .set('Cookie', adminCookie)
+      .send({
+        firstName: ' Борис ',
+        middleName: ' Сергеевич ',
+        lastName: ' Обновлённый ',
+        email: 'directory-user@example.com',
+        roleCode: 'user',
+        expectedUpdatedAt: current.updatedAt,
+      });
+    expect(updated.status).toBe(200);
+    expect(updated.body).toMatchObject({
+      userId: target.userId,
+      lastName: 'Обновлённый',
+      email: 'directory-user@example.com',
+    });
+
+    const blocked = await post(`/users/${target.userId}/block`)
+      .set('Cookie', adminCookie)
+      .send({ reason: 'Сотрудник временно отстранён от работы' });
+    expect(blocked.status).toBe(200);
+    expect(blocked.body.status).toBe('blocked');
+    expect(
+      (
+        await request(server)
+          .get('/auth/me')
+          .set('Cookie', cookieHeader(targetCookies))
+      ).status,
+    ).toBe(401);
+
+    const sessions = await request(server)
+      .get(`/users/${target.userId}/sessions`)
+      .query({ state: 'ended' })
+      .set('Cookie', adminCookie);
+    expect(sessions.status).toBe(200);
+    expect(sessions.body.items).toEqual([
+      expect.objectContaining({
+        state: 'ended',
+        revokeReason: 'account_disabled',
+      }),
+    ]);
+
+    const activity = await request(server)
+      .get(`/users/${target.userId}/activity`)
+      .set('Cookie', adminCookie);
+    expect(activity.status).toBe(200);
+    expect(
+      activity.body.items.map((item: { type: string }) => item.type),
+    ).toEqual(expect.arrayContaining(['user.profile_updated', 'user.blocked']));
+
+    const unblocked = await post(`/users/${target.userId}/unblock`)
+      .set('Cookie', adminCookie)
+      .send({ reason: 'Доступ согласован ответственным руководителем' });
+    expect(unblocked.status).toBe(200);
+    expect(unblocked.body.status).toBe('active');
+    expect((await signIn('directory-user@example.com', PASSWORD)).status).toBe(
+      200,
+    );
+  });
+
+  it('binds audit actor/session/request to the backend and rejects client identity overrides', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const adminCookie = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    const blocked = await post(`/users/${target.userId}/block`)
+      .set('Cookie', adminCookie)
+      .set('X-Request-Id', 'caller-supplied-correlation')
+      .send({ reason: 'Reviewed access suspension' });
+    expect(blocked.status).toBe(200);
+    const events = await dataSource.getRepository(AuditEventEntity).find({
+      where: { resourceType: 'user', resourceId: String(target.userId) },
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      action: 'user.blocked',
+      payloadVersion: 1,
+      actorKind: 'user',
+      actorUserId: administrator.userId,
+      actorId: String(administrator.userId),
+      effectiveUserId: administrator.userId,
+      impersonationSessionUuid: null,
+      reason: 'Reviewed access suspension',
+      details: {},
+    });
+    expect(events[0]!.requestId).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(events[0]!.requestId).not.toBe('caller-supplied-correlation');
+    const forged = await post(`/users/${target.userId}/reset-mfa`)
+      .set('Cookie', adminCookie)
+      .send({
+        reason: 'Reviewed MFA reset request',
+        actorUserId: target.userId,
+        effectiveUserId: target.userId,
+      });
+    expect(forged.status).toBe(400);
+    expect(
+      await dataSource
+        .getRepository(AuditEventEntity)
+        .count({ where: { resourceId: String(target.userId) } }),
+    ).toBe(1);
+  });
+
+  it('denies every user-administration route to anonymous and ordinary accounts without mutations', async () => {
+    const admin = await seedUser({
+      roleCode: 'administrator',
+      email: 'matrix-admin@example.com',
+    });
+    const ordinary = await seedUser({ email: 'matrix-user@example.com' });
+    const cookies = cookieHeader(
+      responseCookies(await signIn(ordinary.email, PASSWORD)),
+    );
+    const sessionUuid = randomUUID();
+    const routes: Array<['get' | 'post' | 'patch' | 'delete', string]> = [
+      ['get', '/users'],
+      ['post', '/users'],
+      ['get', `/users/${admin.userId}`],
+      ['patch', `/users/${admin.userId}`],
+      ['get', `/users/${admin.userId}/sessions`],
+      ['get', `/users/${admin.userId}/activity`],
+      ['get', `/users/${admin.userId}/sessions/${sessionUuid}/activity`],
+      ['delete', `/users/${admin.userId}/sessions/${sessionUuid}`],
+      ...['block', 'unblock', 'reset-password', 'reset-mfa'].map(
+        (action) =>
+          ['post', `/users/${admin.userId}/${action}`] as ['post', string],
+      ),
+    ];
+    for (const [method, path] of routes) {
+      expect(
+        (await request(server)[method](path).set('Origin', FRONTEND_ORIGIN))
+          .status,
+      ).toBe(401);
+      expect(
+        (
+          await request(server)
+            [method](path)
+            .set('Origin', FRONTEND_ORIGIN)
+            .set('Cookie', cookies)
+        ).status,
+      ).toBe(403);
+    }
+    expect(await dataSource.getRepository(UserEntity).count()).toBe(2);
+    expect(
+      await dataSource.query(
+        `SELECT count(*)::integer AS count FROM audit.event`,
+      ),
+    ).toEqual([{ count: 0 }]);
+  });
+
+  it('validates names and reset reasons, rejects stale edits, and returns stable email conflicts', async () => {
+    const admin = await seedUser({
+      roleCode: 'administrator',
+      email: 'validation-admin@example.com',
+    });
+    const target = await seedUser({ email: 'validation-user@example.com' });
+    const cookies = cookieHeader(
+      responseCookies(await signIn(admin.email, PASSWORD)),
+    );
+    const valid = {
+      firstName: 'A',
+      middleName: 'B',
+      lastName: 'C',
+      email: 'new@example.com',
+      roleCode: 'user',
+    };
+    for (const key of ['firstName', 'middleName', 'lastName']) {
+      for (const value of [undefined, '', ' ', 'x'.repeat(81)]) {
+        expect(
+          (
+            await post('/users')
+              .set('Cookie', cookies)
+              .send({ ...valid, [key]: value })
+          ).status,
+        ).toBe(400);
+      }
+    }
+    const duplicate = await post('/users')
+      .set('Cookie', cookies)
+      .send({ ...valid, email: target.email });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.errorCode).toBe('user_email_reserved');
+    for (const action of ['block', 'unblock', 'reset-mfa']) {
+      for (const reason of [
+        undefined,
+        '',
+        'short',
+        '        abc',
+        '         ',
+        'invalid\0reason',
+      ])
+        expect(
+          (
+            await post(`/users/${target.userId}/${action}`)
+              .set('Cookie', cookies)
+              .send({ reason })
+          ).status,
+        ).toBe(400);
+    }
+    const current = await request(server)
+      .get(`/users/${target.userId}`)
+      .set('Cookie', cookies);
+    const edit = {
+      ...valid,
+      email: target.email,
+      expectedUpdatedAt: current.body.updatedAt,
+    };
+    expect(
+      (
+        await request(server)
+          .patch(`/users/${target.userId}`)
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', cookies)
+          .send(edit)
+      ).status,
+    ).toBe(200);
+    const stale = await request(server)
+      .patch(`/users/${target.userId}`)
+      .set('Origin', FRONTEND_ORIGIN)
+      .set('Cookie', cookies)
+      .send(edit);
+    expect(stale.status).toBe(409);
+    expect(stale.body.errorCode).toBe('user_profile_stale');
+    for (const action of ['block', 'reset-password', 'reset-mfa'])
+      expect(
+        (
+          await post(`/users/${admin.userId}/${action}`)
+            .set('Cookie', cookies)
+            .send({ reason: 'Reviewed reason' })
+        ).status,
+      ).toBe(403);
+    const hostile = await request(server)
+      .post(`/users/${target.userId}/block`)
+      .set('Cookie', cookies)
+      .set('Origin', 'https://untrusted.example')
+      .send({ reason: 'Untrusted request' });
+    expect(hostile.status).toBe(403);
   });
 
   it('lists and revokes individual sessions and can sign out all devices', async () => {
@@ -686,10 +972,9 @@ describe('authentication HTTP API', () => {
     const userSignIn = await signIn(user.email, PASSWORD);
     const adminSignIn = await signIn(administrator.email, PASSWORD);
 
-    const reset = await post(`/users/${user.userId}/reset-mfa`).set(
-      'Cookie',
-      cookieHeader(responseCookies(adminSignIn)),
-    );
+    const reset = await post(`/users/${user.userId}/reset-mfa`)
+      .set('Cookie', cookieHeader(responseCookies(adminSignIn)))
+      .send({ reason: 'Проверка повторной регистрации MFA' });
     expect(reset.status).toBe(204);
     expect(
       (
@@ -752,6 +1037,502 @@ describe('authentication HTTP API', () => {
     for (const asset of ['swagger-ui.css', 'swagger-ui-bundle.js']) {
       expect((await request(server).get(`/docs/${asset}`)).status).toBe(200);
     }
+  });
+
+  it('invalidates credentials from a refresh racing with administrator blocking', async () => {
+    const admin = await seedUser({
+      roleCode: 'administrator',
+      email: 'race-admin@example.com',
+    });
+    const target = await seedUser({ email: 'race-user@example.com' });
+    const adminCookies = cookieHeader(
+      responseCookies(await signIn(admin.email, PASSWORD)),
+    );
+    const targetCookies = cookieHeader(
+      responseCookies(await signIn(target.email, PASSWORD)),
+    );
+    const [blocked, refresh] = await Promise.all([
+      post(`/users/${target.userId}/block`)
+        .set('Cookie', adminCookies)
+        .send({ reason: 'Concurrent reviewed suspension' }),
+      post('/auth/refresh').set('Cookie', targetCookies),
+    ]);
+    expect(blocked.status).toBe(200);
+    expect([200, 401]).toContain(refresh.status);
+    const latestCookies =
+      refresh.status === 200
+        ? cookieHeader(responseCookies(refresh))
+        : targetCookies;
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', latestCookies))
+        .status,
+    ).toBe(401);
+    expect(
+      (await post('/auth/refresh').set('Cookie', latestCookies)).status,
+    ).toBe(401);
+    expect(
+      (await post('/auth/refresh').set('Cookie', targetCookies)).status,
+    ).toBe(401);
+  });
+
+  it('impersonates a regular user without a reason or extra TOTP and attributes start/action/end in both profiles', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const cookies = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    const original = await request(server)
+      .get('/auth/me')
+      .set('Cookie', cookies);
+    expect(original.headers['cache-control']).toBe('no-store');
+    const started = await post('/auth/impersonation')
+      .set('Cookie', cookies)
+      .send({ targetUserId: target.userId });
+    expect(started.status).toBe(200);
+    expect(started.headers['cache-control']).toBe('no-store');
+    expect(started.headers['set-cookie']).toBeUndefined();
+    expect(started.body.user).toMatchObject({
+      userId: target.userId,
+      role: { code: 'user' },
+      sessionUuid: original.body.user.sessionUuid,
+      impersonation: {
+        actorUserId: administrator.userId,
+        targetUserId: target.userId,
+        ended: false,
+      },
+    });
+    const modeId = started.body.user.impersonation.sessionUuid;
+    const mode = await dataSource
+      .getRepository(ImpersonationSessionEntity)
+      .findOneByOrFail({ impersonationSessionId: modeId });
+    expect(
+      mode.expiresAt.getTime() - mode.createdAt.getTime(),
+    ).toBeLessThanOrEqual(900000);
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', cookies)).body.user
+        .userId,
+    ).toBe(target.userId);
+    expect(
+      (await request(server).get('/sessions').set('Cookie', cookies)).status,
+    ).toBe(200);
+    expect(
+      (
+        await post('/auth/impersonation')
+          .set('Cookie', cookies)
+          .send({ targetUserId: target.userId })
+      ).status,
+    ).toBe(409);
+    for (const path of [
+      '/users',
+      '/auth/password/change',
+      '/auth/sign-out-all',
+      '/auth/mfa/enroll',
+    ])
+      expect((await post(path).set('Cookie', cookies).send({})).status).toBe(
+        403,
+      );
+    expect(
+      (
+        await request(server)
+          .delete('/sessions/8a56ff84-62c8-4075-bad7-201b022a6991')
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', cookies)
+      ).status,
+    ).toBe(403);
+    const refreshed = await post('/auth/refresh').set('Cookie', cookies);
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.user.impersonation.sessionUuid).toBe(modeId);
+    expect(refreshed.body.user.impersonation.expiresAt).toBe(
+      started.body.user.impersonation.expiresAt,
+    );
+    const refreshedCookies = cookieHeader(responseCookies(refreshed));
+    expect(
+      (
+        await request(server)
+          .delete('/auth/impersonation')
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', refreshedCookies)
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await request(server)
+          .delete('/auth/impersonation')
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', refreshedCookies)
+      ).status,
+    ).toBe(204);
+    const returned = await request(server)
+      .get('/auth/me')
+      .set('Cookie', refreshedCookies);
+    expect(returned.body.user).toMatchObject({
+      userId: administrator.userId,
+      sessionUuid: original.body.user.sessionUuid,
+    });
+    expect(returned.body.user.impersonation).toBeUndefined();
+    const staleRead = await request(server)
+      .get('/sessions')
+      .set('Cookie', refreshedCookies)
+      .set('X-Impersonation-Context', modeId);
+    expect(staleRead.status).toBe(409);
+    expect(staleRead.body.errorCode).toBe('impersonation_context_changed');
+    const events = await dataSource.getRepository(AuditEventEntity).find({
+      where: { impersonationSessionUuid: modeId },
+      order: { occurredAt: 'ASC', eventId: 'ASC' },
+    });
+    expect(events.map((event) => event.action)).toEqual([
+      'impersonation.started',
+      'session.listed',
+      'impersonation.ended',
+    ]);
+    for (const event of events)
+      expect(event).toMatchObject({
+        actorKind: 'user',
+        actorUserId: administrator.userId,
+        effectiveUserId: target.userId,
+        actorSessionUuid: original.body.user.sessionUuid,
+        resourceId: String(target.userId),
+      });
+    for (const userId of [target.userId, administrator.userId]) {
+      const history = await request(server)
+        .get(`/users/${userId}/activity?limit=100`)
+        .set('Cookie', refreshedCookies);
+      expect(history.status).toBe(200);
+      expect(
+        history.body.items
+          .filter(
+            (item: { impersonationSessionUuid: string }) =>
+              item.impersonationSessionUuid === modeId,
+          )
+          .map((item: { id: string }) => item.id)
+          .sort(),
+      ).toEqual(events.map((event) => `audit:${event.eventId}`).sort());
+    }
+  });
+
+  it('rejects unauthorized targets, forged identities, cross-origin starts and session nesting', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const cookies = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    expect(
+      (await post('/auth/impersonation').send({ targetUserId: target.userId }))
+        .status,
+    ).toBe(401);
+    const targetCookies = cookieHeader(
+      responseCookies(await signIn(target.email, PASSWORD)),
+    );
+    expect(
+      (
+        await post('/auth/impersonation')
+          .set('Cookie', targetCookies)
+          .send({ targetUserId: administrator.userId })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(server)
+          .post('/auth/impersonation')
+          .set('Origin', 'https://other.example')
+          .set('Cookie', cookies)
+          .send({ targetUserId: target.userId })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post('/auth/impersonation')
+          .set('Cookie', cookies)
+          .send({ targetUserId: target.userId, actorUserId: target.userId })
+      ).status,
+    ).toBe(400);
+    for (const user of [
+      administrator,
+      await seedUser({ roleCode: 'administrator' }),
+      await seedUser({ status: 'locked' }),
+      await seedUser({
+        mustChangePassword: true,
+        temporaryPasswordExpiresAt: new Date(Date.now() + 60000),
+      }),
+    ])
+      expect(
+        (
+          await post('/auth/impersonation')
+            .set('Cookie', cookies)
+            .send({ targetUserId: user.userId })
+        ).status,
+      ).toBe(403);
+    expect(
+      await dataSource.getRepository(ImpersonationSessionEntity).count(),
+    ).toBe(0);
+  });
+
+  it('does not permit another login session to select or end an impersonation context', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const first = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    const second = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    const start = await post('/auth/impersonation')
+      .set('Cookie', first)
+      .send({ targetUserId: target.userId });
+    expect(start.status).toBe(200);
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', second)).body.user
+        .userId,
+    ).toBe(administrator.userId);
+    expect(
+      (
+        await request(server)
+          .delete('/auth/impersonation')
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', second)
+      ).status,
+    ).toBe(204);
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', first)).body.user
+        .userId,
+    ).toBe(target.userId);
+    expect(
+      (
+        await post('/auth/impersonation').set('Cookie', second).send({
+          targetUserId: target.userId,
+          sessionUuid: start.body.user.impersonation.sessionUuid,
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it('serializes concurrent starts and rolls back the mode when actual PostgreSQL audit insertion fails', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const cookies = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    await dataSource.query(`CREATE FUNCTION audit.reject_impersonation_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit insertion failure'; END; $$;
+      CREATE TRIGGER reject_impersonation_test BEFORE INSERT ON audit.event FOR EACH ROW WHEN (NEW.action = 'impersonation.started') EXECUTE FUNCTION audit.reject_impersonation_test();`);
+    try {
+      expect(
+        (
+          await post('/auth/impersonation')
+            .set('Cookie', cookies)
+            .send({ targetUserId: target.userId })
+        ).status,
+      ).toBe(500);
+      expect(
+        await dataSource.getRepository(ImpersonationSessionEntity).count(),
+      ).toBe(0);
+      expect(await dataSource.getRepository(AuditEventEntity).count()).toBe(0);
+    } finally {
+      await dataSource.query(
+        'DROP TRIGGER reject_impersonation_test ON audit.event; DROP FUNCTION audit.reject_impersonation_test()',
+      );
+    }
+    const outcomes = await Promise.all(
+      [1, 2].map(() =>
+        post('/auth/impersonation')
+          .set('Cookie', cookies)
+          .send({ targetUserId: target.userId }),
+      ),
+    );
+    expect(
+      outcomes.map((result) => result.status).sort((a, b) => a - b),
+    ).toEqual([200, 409]);
+    expect(
+      await dataSource.getRepository(ImpersonationSessionEntity).count(),
+    ).toBe(1);
+    expect(await dataSource.getRepository(AuditEventEntity).count()).toBe(1);
+    await dataSource.query(`CREATE FUNCTION audit.reject_impersonation_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit insertion failure'; END; $$;
+      CREATE TRIGGER reject_impersonation_test BEFORE INSERT ON audit.event FOR EACH ROW WHEN (NEW.action IN ('session.listed', 'impersonation.ended')) EXECUTE FUNCTION audit.reject_impersonation_test();`);
+    try {
+      expect(
+        (await request(server).get('/sessions').set('Cookie', cookies)).status,
+      ).toBe(500);
+      expect(
+        (
+          await request(server)
+            .delete('/auth/impersonation')
+            .set('Origin', FRONTEND_ORIGIN)
+            .set('Cookie', cookies)
+        ).status,
+      ).toBe(500);
+      const stillActive = await dataSource
+        .getRepository(ImpersonationSessionEntity)
+        .findOneByOrFail({ actorUserId: administrator.userId });
+      expect(stillActive.endedAt).toBeNull();
+      expect(stillActive.returnedAt).toBeNull();
+      expect(await dataSource.getRepository(AuditEventEntity).count()).toBe(1);
+    } finally {
+      await dataSource.query(
+        'DROP TRIGGER reject_impersonation_test ON audit.event; DROP FUNCTION audit.reject_impersonation_test()',
+      );
+    }
+  });
+
+  it('records expiry once and never silently regains administrator permissions', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const cookies = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    const started = await post('/auth/impersonation')
+      .set('Cookie', cookies)
+      .send({ targetUserId: target.userId });
+    expect(started.status).toBe(200);
+    await dataSource.query(
+      "UPDATE auth.impersonation_session SET created_at=now()-interval '16 minutes', expires_at=now()-interval '1 minute'",
+    );
+    for (let i = 0; i < 2; i++) {
+      const denied = await request(server)
+        .get('/sessions')
+        .set('Cookie', cookies);
+      expect(denied.status).toBe(409);
+      expect(denied.body.errorCode).toBe('impersonation_inactive');
+    }
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', cookies)).body.user
+        .impersonation.ended,
+    ).toBe(true);
+    expect(
+      (await request(server).get('/users').set('Cookie', cookies)).status,
+    ).toBe(409);
+    const expired = await dataSource
+      .getRepository(AuditEventEntity)
+      .find({ where: { action: 'impersonation.expired' } });
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toMatchObject({
+      actorKind: 'system',
+      actorUserId: null,
+      effectiveUserId: target.userId,
+      details: { initiatingAdministratorId: administrator.userId },
+    });
+    expect(
+      (
+        await request(server)
+          .delete('/auth/impersonation')
+          .set('Origin', FRONTEND_ORIGIN)
+          .set('Cookie', cookies)
+      ).status,
+    ).toBe(204);
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', cookies)).body.user
+        .userId,
+    ).toBe(administrator.userId);
+    const adminHistory = await request(server)
+      .get(`/users/${administrator.userId}/activity?limit=100`)
+      .set('Cookie', cookies);
+    expect(
+      adminHistory.body.items.some(
+        (event: { type: string }) => event.type === 'impersonation.expired',
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    'target_blocked',
+    'target_version',
+    'actor_role',
+    'actor_session',
+  ] as const)(
+    'revokes an impersonation when %s becomes ineligible',
+    async (change) => {
+      const administrator = await seedUser({ roleCode: 'administrator' });
+      const target = await seedUser();
+      const cookies = cookieHeader(
+        responseCookies(await signIn(administrator.email, PASSWORD)),
+      );
+      expect(
+        (
+          await post('/auth/impersonation')
+            .set('Cookie', cookies)
+            .send({ targetUserId: target.userId })
+        ).status,
+      ).toBe(200);
+      if (change === 'target_blocked')
+        await dataSource
+          .getRepository(UserEntity)
+          .update(target.userId, { status: 'locked' });
+      if (change === 'target_version')
+        await dataSource
+          .getRepository(UserEntity)
+          .update(target.userId, { authVersion: target.authVersion + 1 });
+      if (change === 'actor_role')
+        await dataSource
+          .getRepository(UserEntity)
+          .update(administrator.userId, { roleId: target.roleId });
+      if (change === 'actor_session')
+        await dataSource
+          .getRepository(LoginSessionEntity)
+          .update(
+            { userId: administrator.userId },
+            { revokedAt: new Date(), revokeReason: 'account_disabled' },
+          );
+      await app.get(ImpersonationService).runCleanup();
+      expect(
+        (
+          await dataSource
+            .getRepository(ImpersonationSessionEntity)
+            .findOneByOrFail({ actorUserId: administrator.userId })
+        ).endReason,
+      ).toBe('revoked');
+      const events = await dataSource
+        .getRepository(AuditEventEntity)
+        .find({ where: { action: 'impersonation.revoked' } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        actorKind: 'system',
+        actorUserId: null,
+        effectiveUserId: target.userId,
+        details: { initiatingAdministratorId: administrator.userId },
+      });
+      const denied = await request(server)
+        .get('/sessions')
+        .set('Cookie', cookies);
+      expect([401, 409]).toContain(denied.status);
+    },
+  );
+
+  it('signs out the actual administrator, ends the mode, and preserves the target user login', async () => {
+    const administrator = await seedUser({ roleCode: 'administrator' });
+    const target = await seedUser();
+    const targetCookies = cookieHeader(
+      responseCookies(await signIn(target.email, PASSWORD)),
+    );
+    const cookies = cookieHeader(
+      responseCookies(await signIn(administrator.email, PASSWORD)),
+    );
+    expect(
+      (
+        await post('/auth/impersonation')
+          .set('Cookie', cookies)
+          .send({ targetUserId: target.userId })
+      ).status,
+    ).toBe(200);
+    expect((await post('/auth/sign-out').set('Cookie', cookies)).status).toBe(
+      204,
+    );
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', cookies)).status,
+    ).toBe(401);
+    expect(
+      (await request(server).get('/auth/me').set('Cookie', targetCookies))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await dataSource
+          .getRepository(ImpersonationSessionEntity)
+          .findOneByOrFail({ actorUserId: administrator.userId })
+      ).endReason,
+    ).toBe('sign_out');
+    expect(
+      await dataSource
+        .getRepository(AuditEventEntity)
+        .count({ where: { action: 'impersonation.ended' } }),
+    ).toBe(1);
   });
 
   async function seedUser(

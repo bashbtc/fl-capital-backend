@@ -1,3 +1,7 @@
+import { parseCustomersConfig } from '../customers/customers.config.js';
+import { parseCompanyChecksConfig } from '../company-checks/company-checks.config.js';
+import { parseKycConfig } from '../kyc/kyc.config.js';
+import { parseDocumentsConfig } from '../documents/documents.config.js';
 import { parseAuthConfig } from '../auth/auth.config.js';
 import { parseDatabaseConfig } from '../database/database.config.js';
 import { parseGeoipConfig } from '../geoip/geoip.config.js';
@@ -15,9 +19,26 @@ export function validateEnvironment(
   const database = parseDatabaseConfig(environment);
   const auth = parseAuthConfig(environment);
   const sessions = parseSessionsConfig(environment);
+  const customers = parseCustomersConfig(environment);
+  const kyc = parseKycConfig(environment);
+  const focus = parseCompanyChecksConfig(environment);
+  const documents = parseDocumentsConfig(environment);
   const geoip = parseGeoipConfig(environment);
 
   return Object.freeze({
+    FOCUS_ENABLED: focus.enabled,
+    FOCUS_API_KEY: focus.apiKey,
+    FOCUS_REQUEST_TIMEOUT_MS: focus.timeoutMs,
+    FOCUS_DAILY_REQUEST_BUDGET: focus.dailyBudget,
+    BEORG_ENABLED: kyc.enabled,
+    BEORG_TOKEN: kyc.token,
+    BEORG_MACHINE_UID: kyc.machineUid,
+    BEORG_PROJECT_ID: kyc.projectId,
+    BEORG_REQUEST_TIMEOUT_MS: kyc.requestTimeoutMs,
+    BEORG_POLL_INTERVAL_SECONDS: kyc.pollIntervalSeconds,
+    BEORG_PROCESSING_TIMEOUT_SECONDS: kyc.processingTimeoutSeconds,
+    CUSTOMER_PII_KEYS: customers.encryptionKeys,
+    DOCUMENT_STORAGE_PATH: documents.storagePath,
     NODE_ENV: app.nodeEnvironment,
     PORT: app.port,
     LOG_LEVEL: app.logLevel,

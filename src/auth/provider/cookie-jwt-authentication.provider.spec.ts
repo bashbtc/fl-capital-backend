@@ -94,6 +94,7 @@ function createFixture() {
     accessTokens as never,
     sessions as never,
     registry as never,
+    { resolve: vi.fn(async (user: unknown) => user) } as never,
   );
   return { provider, sessions, registry, verify };
 }
@@ -102,10 +103,13 @@ function context(cookie?: string): ExecutionContext {
   const request = {
     headers: cookie ? { cookie } : {},
     ip: '203.0.113.10',
-    get: vi.fn().mockReturnValue('Browser'),
+    get: vi.fn((name: string) =>
+      name === 'user-agent' ? 'Browser' : undefined,
+    ),
   };
   return {
     getType: () => 'http',
+    getHandler: () => () => undefined,
     switchToHttp: () => ({
       getRequest: () => request,
       getResponse: () => ({}),

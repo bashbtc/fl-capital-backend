@@ -17,6 +17,19 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 export type TrustProxy = boolean | number | string;
 
 export interface ValidatedEnvironment {
+  readonly FOCUS_ENABLED: boolean;
+  readonly FOCUS_API_KEY: string | null;
+  readonly FOCUS_REQUEST_TIMEOUT_MS: number;
+  readonly FOCUS_DAILY_REQUEST_BUDGET: number;
+  readonly BEORG_ENABLED: boolean;
+  readonly BEORG_TOKEN: string | null;
+  readonly BEORG_MACHINE_UID: string | null;
+  readonly BEORG_PROJECT_ID: string | null;
+  readonly BEORG_REQUEST_TIMEOUT_MS: number;
+  readonly BEORG_POLL_INTERVAL_SECONDS: number;
+  readonly BEORG_PROCESSING_TIMEOUT_SECONDS: number;
+  readonly CUSTOMER_PII_KEYS: readonly string[];
+  readonly DOCUMENT_STORAGE_PATH: string | null;
   readonly NODE_ENV: NodeEnvironment;
   readonly PORT: number;
   readonly LOG_LEVEL: LogLevel;
