@@ -23,6 +23,7 @@ function fixture() {
     customerId: 12,
     customerType: 'individual',
     companyName: null,
+    inn: '012345678901',
   });
   const person: CustomerPersonEntity = Object.assign(
     new CustomerPersonEntity(),
@@ -294,7 +295,10 @@ describe('CustomerDocumentsService', () => {
     expect(result.placeholder).toBe(false);
     expect(JSON.stringify(result)).not.toContain('AB12345');
     expect(f.privacy.encrypt).toHaveBeenCalledWith(
-      expect.objectContaining({ personName: '<Проверка> Иван Иванович' }),
+      expect.objectContaining({
+        personName: '<Проверка> Иван Иванович',
+        customerInn: f.customer.inn,
+      }),
       `consent:12:${f.consent.customerConsentId}`,
     );
     expect(f.customers.append).toHaveBeenCalledWith(

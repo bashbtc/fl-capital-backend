@@ -27,6 +27,7 @@ import {
   CONSENT_TEMPLATE,
   renderConsent,
   type ConsentSnapshot,
+  type ContractConsentSnapshot,
   type LegacyConsentSnapshot,
 } from '../consent-template.js';
 import {
@@ -278,6 +279,7 @@ export class CustomerDocumentsService {
         ),
         companyName: customer.companyName,
         customerType: customer.customerType,
+        customerInn: customer.inn,
         email: customer.email,
         phone: customer.phone,
         position: person.position,
@@ -338,7 +340,7 @@ export class CustomerDocumentsService {
         manager,
       );
       const snapshot = this.privacy.decrypt<
-        ConsentSnapshot | LegacyConsentSnapshot
+        ConsentSnapshot | ContractConsentSnapshot | LegacyConsentSnapshot
       >(consent.encryptedSnapshot, `consent:${id}:${consentId}`);
       await this.customers.append(
         manager,

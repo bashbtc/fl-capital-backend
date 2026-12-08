@@ -9,6 +9,7 @@ function snapshot(): ConsentSnapshot {
     personName: 'Иванов Иван Иванович',
     companyName: null,
     customerType: 'individual',
+    customerInn: '012345678901',
     email: 'customer@example.com',
     phone: '+79001234567',
     position: null,
@@ -43,6 +44,9 @@ describe('contract consent template', () => {
         'Уфа, ул. Ленина, 1',
         'customer@example.com',
         '+79001234567',
+        '<strong>ИНН клиента:</strong> 012345678901',
+        'ИНН 0274403756',
+        'г. Уфа, «__» ________ 2026 г.',
         'ООО «ФОРТЛАЙТ КАПИТАЛ»',
         '1260200021597',
         'info@fortlitecapital.ru',
@@ -66,6 +70,7 @@ describe('contract consent template', () => {
       const data = Object.assign(snapshot(), {
         customerType,
         companyName: customerType === 'company' ? 'ООО Покупатель' : null,
+        customerInn: customerType === 'company' ? '0123456789' : '012345678901',
         position: 'Директор',
         authority: 'Устав',
       });
@@ -74,6 +79,9 @@ describe('contract consent template', () => {
       expect(html).toContain('должность: Директор');
       expect(html).toContain('действующий на основании: Устав');
       expect(html).toContain(data.personName);
+      expect(html).toContain(
+        `<strong>ИНН клиента:</strong> ${data.customerInn}`,
+      );
       expect(html).not.toContain('я — Покупатель');
     },
   );
@@ -82,6 +90,7 @@ describe('contract consent template', () => {
     data.customerType = 'company';
     data.personName =
       data.companyName =
+      data.customerInn =
       data.email =
       data.phone =
       data.position =
@@ -119,6 +128,14 @@ describe('contract consent template', () => {
     };
     expect(renderConsent('placeholder-2026-11-22-v1', legacy)).toContain(
       'ВРЕМЕННЫЙ ШАБЛОН',
+    );
+    const { customerInn, ...v1 } = data;
+    const v1Html = renderConsent('fortlite-consent-2026-11-24-v1', v1);
+    expect(v1Html).toContain(data.personName);
+    expect(v1Html).not.toContain(customerInn);
+    expect(v1Html).not.toContain('ИНН клиента');
+    expect(() => renderConsent(CONSENT_TEMPLATE.version, v1)).toThrow(
+      'Unsupported consent',
     );
     expect(() => renderConsent('unknown', data)).toThrow('Unsupported consent');
     expect(() => renderConsent(CONSENT_TEMPLATE.version, legacy)).toThrow(

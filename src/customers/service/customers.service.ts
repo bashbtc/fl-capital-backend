@@ -124,9 +124,9 @@ export class CustomersService {
       documentFormats: CUSTOMER_DOCUMENT_FORMATS.map((format) => ({
         ...format,
       })),
-      countries: countries.map((row) =>
-        publicDto(CustomerCountryResponseDto, row),
-      ),
+      countries: countries
+        .map((row) => publicDto(CustomerCountryResponseDto, row))
+        .sort((a, b) => Number(b.code === 'RU') - Number(a.code === 'RU')),
       identityDocumentTypes: types.map((row) =>
         publicDto(IdentityDocumentTypeResponseDto, row),
       ),

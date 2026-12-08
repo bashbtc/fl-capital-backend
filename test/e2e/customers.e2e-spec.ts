@@ -452,6 +452,10 @@ describe('customer HTTP API with real authentication and PostgreSQL', () => {
       .get('/customers/configuration')
       .expect(200);
     expect(configuration.body.countries).toHaveLength(249);
+    expect(configuration.body.countries[0]).toMatchObject({
+      code: 'RU',
+      name: 'Россия',
+    });
     expect(configuration.body.countries).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -790,6 +794,10 @@ describe('customer HTTP API with real authentication and PostgreSQL', () => {
     expect(html.text).not.toContain('ВРЕМЕННЫЙ ШАБЛОН');
     expect(html.text).toContain('ООО «ФОРТЛАЙТ КАПИТАЛ»');
     expect(html.text).toContain('6. Заверения:');
+    expect(consent.templateVersion).toBe('fortlite-consent-2026-12-03-v2');
+    expect(html.text).toContain(
+      `<strong>ИНН клиента:</strong> ${customer.inn}`,
+    );
     expect(consent.placeholder).toBe(false);
     expect(html.text).toContain(input.number);
   });

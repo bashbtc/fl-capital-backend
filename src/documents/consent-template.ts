@@ -8,13 +8,16 @@ export interface LegacyConsentSnapshot {
   companyName: string | null;
   identity: Omit<CustomerIdentityInputDto, 'version'>;
 }
-export interface ConsentSnapshot extends LegacyConsentSnapshot {
+export interface ContractConsentSnapshot extends LegacyConsentSnapshot {
   customerType: CustomerType;
   email: string;
   phone: string;
   position: string | null;
   authority: string | null;
   generatedYear: number;
+}
+export interface ConsentSnapshot extends ContractConsentSnapshot {
+  customerInn: string;
 }
 
 // Extracted from the consent sections of the owner's two contract DOCX files
@@ -39,10 +42,12 @@ const contractConsent = {
     '6. Заверения: данные достоверны и полны, право на их предоставление имеется; ознакомлен с правами по ст. 14 152-ФЗ (информация, уточнение, блокирование, уничтожение, обжалование в Роскомнадзор или суд), с политикой Оператора; согласие дано добровольно, осознанно и в своём интересе.',
   ],
 } as const;
+const contractConsentV1 = 'fortlite-consent-2026-11-24-v1';
+const customerInnLabel = 'ИНН клиента';
 export const CONSENT_TEMPLATE = Object.freeze({
-  version: 'fortlite-consent-2026-11-24-v1',
+  version: 'fortlite-consent-2026-12-03-v2',
   hash: createHash('sha256')
-    .update(JSON.stringify(contractConsent))
+    .update(JSON.stringify({ contractConsent, customerInnLabel }))
     .digest('hex'),
   placeholder: false,
 });
@@ -57,14 +62,15 @@ function date(value: string): string {
 
 export function renderConsent(
   version: string,
-  snapshot: LegacyConsentSnapshot | ConsentSnapshot,
+  snapshot: LegacyConsentSnapshot | ContractConsentSnapshot | ConsentSnapshot,
 ): string {
   let content: string;
   if (version === 'placeholder-2026-11-22-v1') {
     // Historical drafts retain their original text and status.
     content = `<p>${escapeHtml(legacyText)}</p>${line('Версия', version)}${line('ФИО', snapshot.personName)}${snapshot.companyName ? line('Организация', snapshot.companyName) : ''}${line('Дата рождения', snapshot.identity.birthDate)}${line('Гражданство', snapshot.identity.citizenship)}${line('Адрес', snapshot.identity.address)}${line('Серия и номер', [snapshot.identity.series, snapshot.identity.number].filter(Boolean).join(' '))}${line('Дата выдачи', snapshot.identity.issuedAt)}${line('Кем выдан', snapshot.identity.issuedBy)}${line('Страна выдачи', snapshot.identity.issuingCountry)}<p>Дата: __________ Подпись: __________</p>`;
   } else if (
-    version === CONSENT_TEMPLATE.version &&
+    (version === contractConsentV1 ||
+      (version === CONSENT_TEMPLATE.version && 'customerInn' in snapshot)) &&
     'customerType' in snapshot
   ) {
     const { identity } = snapshot;
@@ -91,6 +97,8 @@ export function renderConsent(
     content = `<p class="date">г. Уфа, «__» ________ ${snapshot.generatedYear} г.</p>`;
     if (snapshot.companyName)
       content += line('Покупатель', snapshot.companyName);
+    if (version === CONSENT_TEMPLATE.version && 'customerInn' in snapshot)
+      content += line(customerInnLabel, snapshot.customerInn);
     content += paragraphs
       .map(
         (paragraph) =>
